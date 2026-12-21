@@ -2,7 +2,7 @@
 //! Messages provider, email API, internal service... without writing code.
 //!
 //! url / headers / body are minijinja templates with variables:
-//!   to, subject, text, format, data, id, config, secrets
+//!   to, subject, text, format, data, id, config, secrets, attachments, webhook_url
 //! Example body (JSON):
 //!   {"phone": {{ to|tojson }}, "message": {{ text|tojson }}, "brandname": "MYBRAND", "apikey": {{ secrets.api_key|tojson }}}
 
@@ -21,6 +21,10 @@ fn json_pointer_str(v: &Value, path: &str) -> Option<String> {
 
 #[async_trait]
 impl Provider for HttpApi {
+    fn supports_attachments(&self) -> bool {
+        true
+    }
+
     fn schema(&self) -> ProviderSchema {
         ProviderSchema {
             id: "http_api",
@@ -42,6 +46,11 @@ impl Provider for HttpApi {
                     .help("Ví dụ: /code hoặc status. Bỏ trống = chỉ kiểm tra HTTP 2xx"),
                 Field::text("success_value", "Success value", false).help("Ví dụ: 100, 0, success"),
                 Field::text("message_id_path", "Message id JSON path", false),
+                Field::text("dlr_id_path", "DLR: đường dẫn message id", false)
+                    .help("Báo cáo giao tin (delivery report) gửi về /webhooks/<mã tài khoản>?token=... Ví dụ: /msgid hoặc id"),
+                Field::text("dlr_status_path", "DLR: đường dẫn trạng thái", false).help("Ví dụ: /status"),
+                Field::text("dlr_delivered_values", "DLR: giá trị = đã giao", false).help("Phân tách dấu phẩy, ví dụ: DELIVRD,1,delivered"),
+                Field::text("dlr_failed_values", "DLR: giá trị = không giao được", false).help("Ví dụ: UNDELIV,FAILED,REJECTD,2"),
             ],
             secret_fields: vec![
                 Field::secret("api_key", "API key", false),
@@ -62,6 +71,13 @@ impl Provider for HttpApi {
             "id": msg.notification_id.to_string(),
             "config": acc.config,
             "secrets": acc.secrets,
+            "attachments": msg.attachments.iter().map(|a| json!({
+                "name": a.name,
+                "content_type": a.content_type,
+                "size": a.data.len(),
+                "base64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &a.data),
+            })).collect::<Vec<_>>(),
+            "webhook_url": acc.webhook_url,
         });
         let render = |src: &str| {
             crate::template::render_str(src, &ctx, false).map_err(|e| SendError::permanent(format!("http_api template: {e}")))

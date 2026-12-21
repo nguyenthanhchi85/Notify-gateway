@@ -39,6 +39,9 @@ impl Provider for Twilio {
         } else {
             form.push(("From".into(), acc.require_cfg("from")?));
         }
+        if let Some(cb) = &acc.webhook_url {
+            form.push(("StatusCallback".into(), cb.clone()));
+        }
         let resp = deps
             .http
             .post(format!("{}/2010-04-01/Accounts/{}/Messages.json", base.trim_end_matches('/'), sid))

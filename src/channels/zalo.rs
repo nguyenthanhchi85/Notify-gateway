@@ -94,6 +94,26 @@ impl TokenManager {
     }
 }
 
+/// Shared by OA and ZNS providers and the proactive refresher.
+pub static TOKENS: std::sync::LazyLock<TokenManager> = std::sync::LazyLock::new(TokenManager::default);
+
+/// Refresh the access token ahead of expiry (called by the maintenance loop).
+/// Returns Ok(true) if refreshed, Ok(false) if not due / not refreshable.
+pub async fn refresh_if_due(deps: &ProviderDeps, acc: &AccountCtx, within: chrono::Duration) -> Result<bool, SendError> {
+    let Some(exp) = acc
+        .secret_str("access_token_expires_at")
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+    else {
+        return Ok(false);
+    };
+    if exp.with_timezone(&Utc) > Utc::now() + within || acc.secret_str("refresh_token").is_none() {
+        return Ok(false);
+    }
+    let current = acc.secret_str("access_token").unwrap_or_default();
+    TOKENS.refresh(deps, acc, &current).await?;
+    Ok(true)
+}
+
 /// POST JSON with the access_token header, refreshing the token once if needed.
 async fn post_with_token(
     tokens: &TokenManager,
@@ -135,9 +155,7 @@ async fn post_with_token(
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-pub struct ZaloOa {
-    tokens: TokenManager,
-}
+pub struct ZaloOa;
 
 #[async_trait]
 impl Provider for ZaloOa {
@@ -173,7 +191,7 @@ impl Provider for ZaloOa {
             "recipient": { "user_id": msg.recipient },
             "message": { "text": truncate(&text, 2000) }
         });
-        let (body, j) = post_with_token(&self.tokens, deps, acc, &url, &payload).await?;
+        let (body, j) = post_with_token(&TOKENS, deps, acc, &url, &payload).await?;
         Ok(SendOk {
             provider_message_id: j["data"]["message_id"].as_str().map(str::to_string),
             response: Some(truncate(&body, 2000)),
@@ -184,9 +202,7 @@ impl Provider for ZaloOa {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-pub struct ZaloZns {
-    tokens: TokenManager,
-}
+pub struct ZaloZns;
 
 #[async_trait]
 impl Provider for ZaloZns {
@@ -241,7 +257,7 @@ impl Provider for ZaloZns {
         if acc.cfg_bool("development_mode") {
             payload["mode"] = json!("development");
         }
-        let (body, j) = post_with_token(&self.tokens, deps, acc, &url, &payload).await?;
+        let (body, j) = post_with_token(&TOKENS, deps, acc, &url, &payload).await?;
         Ok(SendOk {
             provider_message_id: j["data"]["msg_id"].as_str().map(str::to_string),
             response: Some(truncate(&body, 2000)),

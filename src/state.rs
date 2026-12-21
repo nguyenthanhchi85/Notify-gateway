@@ -1,6 +1,7 @@
 use crate::channels::{ProviderDeps, Registry};
 use crate::config::Config;
 use crate::crypto::SecretBox;
+use crate::settings::Settings;
 use crate::ratelimit::{AccountLimiter, ClientLimiter};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ pub struct AppState {
     pub wake: Arc<Notify>,
     pub client_limiter: Arc<ClientLimiter>,
     pub account_limiter: Arc<AccountLimiter>,
+    pub settings: Arc<Settings>,
 }
 
 impl AppState {
@@ -39,6 +41,7 @@ impl AppState {
             wake: Arc::new(Notify::new()),
             client_limiter: Arc::new(ClientLimiter::default()),
             account_limiter: Arc::new(AccountLimiter::default()),
+            settings: Arc::new(Settings::default()),
         })
     }
 }

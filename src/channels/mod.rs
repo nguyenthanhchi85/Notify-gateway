@@ -5,6 +5,8 @@ pub mod email;
 pub mod http_api;
 pub mod sms;
 pub mod telegram;
+#[cfg(feature = "telegram-user")]
+pub mod telegram_user;
 pub mod viber;
 pub mod zalo;
 
@@ -30,6 +32,14 @@ pub struct OutMessage {
     /// Raw template data (used by template-based providers like Zalo ZNS)
     pub data: Value,
     pub provider_template_id: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
 }
 
 /// An account with decrypted secrets.
@@ -41,6 +51,8 @@ pub struct AccountCtx {
     pub provider: String,
     pub config: Value,
     pub secrets: Value,
+    /// Public URL where the provider can post delivery reports (if PUBLIC_BASE_URL is set)
+    pub webhook_url: Option<String>,
 }
 
 impl AccountCtx {
@@ -222,6 +234,9 @@ pub struct ProviderSchema {
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn schema(&self) -> ProviderSchema;
+    fn supports_attachments(&self) -> bool {
+        false
+    }
     async fn send(
         &self,
         deps: &ProviderDeps,
@@ -238,12 +253,14 @@ impl Registry {
     pub fn new() -> Self {
         let list: Vec<Arc<dyn Provider>> = vec![
             Arc::new(telegram::TelegramBot),
-            Arc::new(zalo::ZaloOa::default()),
-            Arc::new(zalo::ZaloZns::default()),
+            Arc::new(zalo::ZaloOa),
+            Arc::new(zalo::ZaloZns),
             Arc::new(viber::ViberBot),
             Arc::new(email::Smtp::default()),
             Arc::new(sms::Twilio),
             Arc::new(http_api::HttpApi),
+            #[cfg(feature = "telegram-user")]
+            Arc::new(telegram_user::TelegramUser::default()),
         ];
         let providers = list.into_iter().map(|p| (p.schema().id, p)).collect();
         Self { providers }

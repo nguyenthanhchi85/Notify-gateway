@@ -57,6 +57,54 @@ pub struct RabbitConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct LdapConfig {
+    /// ldap://host:389 or ldaps://host:636
+    pub url: String,
+    pub starttls: bool,
+    /// Service account used to search users (empty = anonymous)
+    pub bind_dn: Option<String>,
+    pub bind_password: Option<String>,
+    pub base_dn: String,
+    /// e.g. (&(objectClass=user)(sAMAccountName={username}))
+    pub user_filter: String,
+    /// Group DN (or CN) -> role, checked in order admin, operator, viewer
+    pub role_groups: Vec<(String, String)>,
+    /// Role when the user is in none of the groups (None = deny login)
+    pub default_role: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub redirect_url: String,
+    pub scopes: String,
+    pub username_claim: String,
+    pub role_claim: String,
+    /// claim value -> role
+    pub role_map: Vec<(String, String)>,
+    pub default_role: Option<String>,
+    pub button_label: String,
+}
+
+/// "admin=CN=Admins,DC=x;operator=CN=Ops,DC=x" -> [(admin, CN=Admins,DC=x), ...]
+fn role_pairs(v: Option<String>) -> Vec<(String, String)> {
+    v.map(|v| {
+        v.split(';')
+            .filter_map(|p| p.split_once('='))
+            .map(|(r, g)| (r.trim().to_lowercase(), g.trim().to_string()))
+            .filter(|(r, g)| ["admin", "operator", "viewer"].contains(&r.as_str()) && !g.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn role_opt(name: &str) -> Option<String> {
+    var(name).map(|r| r.to_lowercase()).filter(|r| ["admin", "operator", "viewer"].contains(&r.as_str()))
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub run_mode: RunMode,
     pub database_url: String,
@@ -87,6 +135,16 @@ pub struct Config {
     pub http_timeout_secs: u64,
     /// Trust X-Forwarded-For / X-Real-IP (only when behind your own reverse proxy).
     pub trust_proxy_headers: bool,
+
+    /// Publish result events to this Kafka topic / RabbitMQ queue
+    pub results_kafka_topic: Option<String>,
+    pub results_rabbitmq_queue: Option<String>,
+    /// Public base URL of the gateway (delivery-report webhooks, OIDC redirect)
+    pub public_base_url: Option<String>,
+    /// Bearer token protecting /metrics (None = open)
+    pub metrics_token: Option<String>,
+    pub ldap: Option<LdapConfig>,
+    pub oidc: Option<OidcConfig>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -206,6 +264,37 @@ impl Config {
             outbound_proxy: var("OUTBOUND_PROXY"),
             http_timeout_secs: parse_or("HTTP_TIMEOUT_SECONDS", 30)?,
             trust_proxy_headers: bool_or("TRUST_PROXY_HEADERS", false),
+            results_kafka_topic: var("RESULTS_KAFKA_TOPIC"),
+            results_rabbitmq_queue: var("RESULTS_RABBITMQ_QUEUE"),
+            public_base_url: var("PUBLIC_BASE_URL").map(|u| u.trim_end_matches('/').to_string()),
+            metrics_token: var("METRICS_TOKEN"),
+            ldap: var("LDAP_URL").map(|url| LdapConfig {
+                url,
+                starttls: bool_or("LDAP_STARTTLS", false),
+                bind_dn: var("LDAP_BIND_DN"),
+                bind_password: var("LDAP_BIND_PASSWORD"),
+                base_dn: var_or("LDAP_BASE_DN", ""),
+                user_filter: var_or("LDAP_USER_FILTER", "(&(objectClass=person)(uid={username}))"),
+                role_groups: role_pairs(var("LDAP_ROLE_GROUPS")),
+                default_role: role_opt("LDAP_DEFAULT_ROLE"),
+            }),
+            oidc: match (var("OIDC_ISSUER"), var("OIDC_CLIENT_ID")) {
+                (Some(issuer), Some(client_id)) => Some(OidcConfig {
+                    issuer: issuer.trim_end_matches('/').to_string(),
+                    client_id,
+                    client_secret: var("OIDC_CLIENT_SECRET"),
+                    redirect_url: var("OIDC_REDIRECT_URL").unwrap_or_else(|| {
+                        format!("{}/api/auth/oidc/callback", var_or("PUBLIC_BASE_URL", "http://localhost:8080").trim_end_matches('/'))
+                    }),
+                    scopes: var_or("OIDC_SCOPES", "openid profile email"),
+                    username_claim: var_or("OIDC_USERNAME_CLAIM", "preferred_username"),
+                    role_claim: var_or("OIDC_ROLE_CLAIM", "groups"),
+                    role_map: role_pairs(var("OIDC_ROLE_MAP")),
+                    default_role: role_opt("OIDC_DEFAULT_ROLE"),
+                    button_label: var_or("OIDC_BUTTON_LABEL", "Đăng nhập SSO"),
+                }),
+                _ => None,
+            },
         })
     }
 }

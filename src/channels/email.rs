@@ -1,7 +1,7 @@
 //! SMTP email (lettre). Transports are pooled and cached per account version.
 
 use super::*;
-use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
+use lettre::message::{Attachment as MailAttachment, Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use std::sync::Mutex;
@@ -64,6 +64,10 @@ fn html_to_text(html: &str) -> String {
 
 #[async_trait]
 impl Provider for Smtp {
+    fn supports_attachments(&self) -> bool {
+        true
+    }
+
     fn schema(&self) -> ProviderSchema {
         ProviderSchema {
             id: "smtp",
@@ -95,10 +99,24 @@ impl Provider for Smtp {
         if let Some(r) = acc.cfg_str("reply_to") {
             builder = builder.reply_to(mailbox(&r, None)?);
         }
-        let email = if msg.format == "html" {
-            builder.multipart(MultiPart::alternative_plain_html(html_to_text(&msg.body), msg.body.clone()))
+        let body_part = if msg.format == "html" {
+            MultiPart::alternative_plain_html(html_to_text(&msg.body), msg.body.clone())
         } else {
-            builder.singlepart(SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body.clone()))
+            MultiPart::mixed().singlepart(SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body.clone()))
+        };
+        let email = if msg.attachments.is_empty() {
+            if msg.format == "html" {
+                builder.multipart(body_part)
+            } else {
+                builder.singlepart(SinglePart::builder().header(ContentType::TEXT_PLAIN).body(msg.body.clone()))
+            }
+        } else {
+            let mut mixed = MultiPart::mixed().multipart(body_part);
+            for a in &msg.attachments {
+                let ct = ContentType::parse(&a.content_type).unwrap_or(ContentType::parse("application/octet-stream").unwrap());
+                mixed = mixed.singlepart(MailAttachment::new(a.name.clone()).body(a.data.clone(), ct));
+            }
+            builder.multipart(mixed)
         }
         .map_err(|e| SendError::permanent(format!("build email: {e}")))?;
 

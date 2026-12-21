@@ -289,6 +289,7 @@ async fn test_account(
         format: "text".into(),
         data: json!({}),
         provider_template_id: None,
+        attachments: vec![],
     };
     let result = provider.send(&state.deps, &ctx, &msg).await;
     let out = match &result {

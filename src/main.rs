@@ -2,12 +2,18 @@ mod api;
 mod channels;
 mod config;
 mod crypto;
+mod alerts;
 mod dispatcher;
+mod events;
 mod ingest;
+mod metrics;
 mod models;
+mod reports;
+mod settings;
 mod ratelimit;
 mod state;
 mod template;
+mod totp;
 
 use anyhow::Context;
 use config::Config;
@@ -65,6 +71,8 @@ async fn main() -> anyhow::Result<()> {
     if cfg.run_mode.worker() {
         tasks.spawn(dispatcher::run(state.clone(), shutdown.clone()));
         tasks.spawn(dispatcher::maintenance(state.clone(), shutdown.clone()));
+        tasks.spawn(events::run(state.clone(), shutdown.clone()));
+        tasks.spawn(alerts::run(state.clone(), shutdown.clone()));
     }
 
     if cfg.run_mode.ingest() {

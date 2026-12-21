@@ -7,7 +7,7 @@ pub struct TelegramBot;
 
 const MAX_LEN: usize = 4096;
 
-fn split_chunks(text: &str, max_chars: usize) -> Vec<String> {
+pub(crate) fn split_chunks(text: &str, max_chars: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max_chars {
         return vec![text.to_string()];
@@ -51,15 +51,20 @@ impl Provider for TelegramBot {
         }
     }
 
+    fn supports_attachments(&self) -> bool {
+        true
+    }
+
     async fn send(&self, deps: &ProviderDeps, acc: &AccountCtx, msg: &OutMessage) -> Result<SendOk, SendError> {
         let token = acc.require_secret("bot_token")?;
         let base = acc.cfg_str("api_base").unwrap_or_else(|| "https://api.telegram.org".into());
-        let url = format!("{}/bot{}/sendMessage", base.trim_end_matches('/'), token);
+        let base = format!("{}/bot{}", base.trim_end_matches('/'), token);
         let parse_mode = acc.cfg_str("parse_mode").or_else(|| match msg.format.as_str() {
             "html" => Some("HTML".into()),
             "markdown" => Some("Markdown".into()),
             _ => None,
         });
+        let thread_id = acc.cfg_str("message_thread_id").and_then(|t| t.parse::<i64>().ok());
 
         let mut text = msg.body.clone();
         if let Some(s) = &msg.subject {
@@ -68,18 +73,38 @@ impl Provider for TelegramBot {
 
         let mut ids = Vec::new();
         let mut last_resp = String::new();
-        for chunk in split_chunks(&text, MAX_LEN) {
-            let mut payload = json!({ "chat_id": msg.recipient, "text": chunk });
-            if let Some(pm) = &parse_mode {
-                payload["parse_mode"] = json!(pm);
-            }
-            if acc.cfg_bool("disable_web_page_preview") {
-                payload["link_preview_options"] = json!({ "is_disabled": true });
-            }
-            if let Some(t) = acc.cfg_str("message_thread_id") {
-                payload["message_thread_id"] = json!(t.parse::<i64>().unwrap_or_default());
-            }
-            let resp = deps.http.post(&url).json(&payload).send().await.map_err(|e| {
+        let chunks = if text.trim().is_empty() && !msg.attachments.is_empty() { vec![] } else { split_chunks(&text, MAX_LEN) };
+        let total_parts = chunks.len() + msg.attachments.len();
+
+        for part in 0..total_parts {
+            let req = if part < chunks.len() {
+                let mut payload = json!({ "chat_id": msg.recipient, "text": chunks[part] });
+                if let Some(pm) = &parse_mode {
+                    payload["parse_mode"] = json!(pm);
+                }
+                if acc.cfg_bool("disable_web_page_preview") {
+                    payload["link_preview_options"] = json!({ "is_disabled": true });
+                }
+                if let Some(t) = thread_id {
+                    payload["message_thread_id"] = json!(t);
+                }
+                deps.http.post(format!("{base}/sendMessage")).json(&payload)
+            } else {
+                let a = &msg.attachments[part - chunks.len()];
+                // Photos (<10MB, common formats) are shown inline; everything else as a document.
+                let is_photo = matches!(a.content_type.as_str(), "image/jpeg" | "image/png" | "image/webp") && a.data.len() < 10_000_000;
+                let (method, field) = if is_photo { ("sendPhoto", "photo") } else { ("sendDocument", "document") };
+                let file = reqwest::multipart::Part::bytes(a.data.clone())
+                    .file_name(a.name.clone())
+                    .mime_str(&a.content_type)
+                    .map_err(|e| SendError::permanent(format!("attachment content type: {e}")))?;
+                let mut form = reqwest::multipart::Form::new().text("chat_id", msg.recipient.clone()).part(field, file);
+                if let Some(t) = thread_id {
+                    form = form.text("message_thread_id", t.to_string());
+                }
+                deps.http.post(format!("{base}/{method}")).multipart(form)
+            };
+            let resp = req.send().await.map_err(|e| {
                 // Never leak the bot token (it is part of the URL) into logs/DB.
                 SendError::retryable(format!("http error: {}", e.without_url()))
             })?;

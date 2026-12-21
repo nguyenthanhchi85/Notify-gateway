@@ -113,6 +113,54 @@ pub struct IncomingMessage {
     pub max_attempts: Option<i32>,
     #[serde(default = "default_obj")]
     pub metadata: Value,
+    /// Files to attach (email, Telegram, HTTP API providers)
+    #[serde(default)]
+    pub attachments: Vec<AttachmentIn>,
+    /// Alternatives tried in order when this channel fails permanently,
+    /// e.g. Zalo ZNS -> SMS.
+    #[serde(default)]
+    pub fallback: Vec<FallbackStep>,
+    /// transactional | marketing (raw content only; templates carry their own category)
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentIn {
+    pub name: String,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    /// Base64 encoded file content
+    pub content_base64: String,
+}
+
+/// Stored reference to an attachment (content lives in the `attachments` table).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentRef {
+    pub name: String,
+    pub content_type: String,
+    pub sha256: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FallbackStep {
+    pub channel: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub template: Option<String>,
+    /// Recipient on the fallback channel; omitted = same recipient.
+    /// Only allowed when the request has a single recipient.
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Extra/overriding template data
+    #[serde(default)]
+    pub data: Option<Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +177,11 @@ pub struct AdminUser {
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(skip)]
+    pub totp_secret_enc: Option<String>,
+    pub totp_enabled: bool,
+    pub auth_source: String,
+    pub last_login_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -151,6 +204,12 @@ pub struct ClientApp {
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub callback_url: Option<String>,
+    #[serde(skip)]
+    pub callback_secret_enc: Option<String>,
+    pub callback_events: Vec<String>,
+    pub allow_attachments: bool,
+    pub max_attachment_bytes: i32,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -167,6 +226,8 @@ pub struct ChannelAccount {
     pub rate_limit_per_sec: Option<i32>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub fallback_accounts: Vec<String>,
+    pub webhook_token: String,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -184,6 +245,13 @@ pub struct Template {
     pub version: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub category: String,
+    pub approval_status: String,
+    pub pending_changes: Option<Value>,
+    pub pending_by: Option<String>,
+    pub pending_at: Option<DateTime<Utc>>,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -216,6 +284,13 @@ pub struct Notification {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub sent_at: Option<DateTime<Utc>>,
+    pub category: String,
+    pub attachments: Value,
+    pub fallback: Value,
+    pub parent_id: Option<Uuid>,
+    pub delivery_status: Option<String>,
+    pub delivered_at: Option<DateTime<Utc>>,
+    pub seen_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
