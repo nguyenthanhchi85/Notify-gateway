@@ -24,6 +24,7 @@ App nội bộ ──Kafka / RabbitMQ / REST──▶ Notify Gateway ──(fire
 | [docs/03-dac-ta-api.md](docs/03-dac-ta-api.md) | Định dạng bản tin, REST API, ví dụ Kafka/RabbitMQ/curl/Java, template, cấu hình SMS HTTP |
 | [docs/04-ke-hoach-trien-khai.md](docs/04-ke-hoach-trien-khai.md) | Lịch triển khai, đường găng, Gantt, RACI, tiêu chí nghiệm thu, rủi ro |
 | [docs/05-giai-doan-2.md](docs/05-giai-doan-2.md) | Giai đoạn 2: đính kèm, callback, DLR, failover, giám sát, SSO/2FA, chặn, giờ yên lặng, duyệt template, partition, Excel |
+| [docs/06-huong-dan-su-dung.md](docs/06-huong-dan-su-dung.md) | **Hướng dẫn sử dụng giao diện quản trị, có ảnh chụp màn hình** |
 
 ## Tính năng chính
 

@@ -9,9 +9,37 @@ fn build_env(html: bool) -> Environment<'static> {
     // A missing variable is an error: never send "Your OTP is " with an empty code.
     env.set_undefined_behavior(UndefinedBehavior::Strict);
     env.set_auto_escape_callback(move |_| if html { AutoEscape::Html } else { AutoEscape::None });
+    // minijinja's HTML escaping also turns "/" into "&#x2f;", which looks wrong in previews and in
+    // clients that do not decode hex entities. Escape only what HTML needs.
+    env.set_formatter(|out, state, value| {
+        if matches!(state.auto_escape(), AutoEscape::Html)
+            && !value.is_safe()
+            && let Some(s) = value.as_str()
+        {
+            return out
+                .write_str(&escape_html(s))
+                .map_err(|_| minijinja::Error::new(minijinja::ErrorKind::WriteFailure, "write failed"));
+        }
+        minijinja::escape_formatter(out, state, value)
+    });
     env.add_filter("money", money);
     env.add_filter("mask", mask);
     env
+}
+
+fn escape_html(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            _ => o.push(c),
+        }
+    }
+    o
 }
 
 /// `{{ 1500000 | money }}` -> `1.500.000`
@@ -96,6 +124,8 @@ mod tests {
     fn html_escape() {
         let r = render(None, "<b>{{ x }}</b>", "html", &json!({"x":"<script>"})).unwrap();
         assert_eq!(r.body, "<b>&lt;script&gt;</b>");
+        let r = render(None, "{{ d }} {{ n }}", "html", &json!({"d":"21/12/2026 A&B \"q\"", "n": 5})).unwrap();
+        assert_eq!(r.body, "21/12/2026 A&amp;B &quot;q&quot; 5");
     }
 
     #[test]
