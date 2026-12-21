@@ -1,0 +1,46 @@
+[package]
+name = "notify-gateway"
+version = "0.1.0"
+edition = "2024"
+description = "Notification gateway: Kafka/RabbitMQ -> Telegram, Zalo, Viber, Email, SMS"
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow = "1.0.105"
+argon2 = { version = "0.5", features = ["std"] }
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["macros"] }
+base64 = "0.22"
+chrono = { version = "0.4.46", features = ["serde"] }
+dotenvy = "0.15.7"
+futures = "0.3.34"
+hex = "0.4.3"
+jsonwebtoken = "9"
+lapin = { version = "2", optional = true }
+lettre = { version = "0.11.26", default-features = false, features = ["tokio1-rustls", "smtp-transport", "builder", "hostname", "pool", "ring", "rustls-platform-verifier"] }
+minijinja = { version = "2", features = ["json"] }
+rand = "0.8"
+rdkafka = { version = "0.40.0", features = ["cmake-build"], optional = true }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "form", "http2", "query"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["full"] }
+tokio-util = "0.7.20"
+tower-http = { version = "0.7.1", features = ["fs", "trace", "cors"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+
+[features]
+default = ["kafka", "rabbitmq"]
+kafka = ["dep:rdkafka"]
+rabbitmq = ["dep:lapin"]
+
+[dev-dependencies]
+
+[profile.release]
+lto = "thin"
+strip = true
