@@ -20,12 +20,12 @@ use sqlx::postgres::PgPoolOptions;
 use state::AppState;
 use std::net::SocketAddr;
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
-    init_tracing();
+    let otel_shutdown = init_tracing();
 
     match std::env::args().nth(1).as_deref() {
         Some("gen-key") => {
@@ -122,18 +122,49 @@ async fn main() -> anyhow::Result<()> {
     if tokio::time::timeout(std::time::Duration::from_secs(30), wait).await.is_err() {
         tracing::warn!("shutdown timeout, exiting");
     }
+    if let Some(f) = otel_shutdown {
+        f();
+    }
     Ok(())
 }
 
-fn init_tracing() {
+/// Logs to stdout (text or JSON). With the `otel` feature and
+/// OTEL_EXPORTER_OTLP_ENDPOINT set, spans are also exported via OTLP/HTTP
+/// (service name from OTEL_SERVICE_NAME, default "notify-gateway").
+fn init_tracing() -> Option<Box<dyn FnOnce()>> {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=info"));
     let json = std::env::var("LOG_FORMAT").map(|v| v == "json").unwrap_or(false);
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    if json {
-        builder.json().init();
+    let fmt_layer = if json {
+        tracing_subscriber::fmt::layer().json().boxed()
     } else {
-        builder.init();
+        tracing_subscriber::fmt::layer().boxed()
+    };
+    let registry = tracing_subscriber::registry().with(filter).with(fmt_layer);
+
+    #[cfg(feature = "otel")]
+    if std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok_and(|v| !v.is_empty()) {
+        use opentelemetry::trace::TracerProvider as _;
+        match opentelemetry_otlp::SpanExporter::builder().with_http().build() {
+            Ok(exporter) => {
+                let name = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "notify-gateway".into());
+                let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+                    .with_batch_exporter(exporter)
+                    .with_resource(opentelemetry_sdk::Resource::builder().with_service_name(name).build())
+                    .build();
+                let tracer = provider.tracer("notify-gateway");
+                registry.with(tracing_opentelemetry::layer().with_tracer(tracer)).init();
+                tracing::info!("OpenTelemetry OTLP export enabled");
+                return Some(Box::new(move || {
+                    let _ = provider.shutdown();
+                }));
+            }
+            Err(e) => eprintln!("cannot create OTLP exporter: {e}"),
+        }
     }
+    registry.init();
+    None
 }
 
 async fn shutdown_signal() {

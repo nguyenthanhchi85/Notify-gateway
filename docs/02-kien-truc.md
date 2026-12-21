@@ -135,3 +135,19 @@ lớn), các index theo `created_at`, `status`, `channel`, `client_code`, `recip
   gửi đi có thể song song (thứ tự gửi không đảm bảo – dùng `priority` cho tin quan trọng).
 - Lưu ý: rate limit (theo tài khoản và client) được tính **trong từng process**; khi chạy N worker,
   giới hạn thực tế ≈ N × cấu hình. Giai đoạn 2: rate limit phân tán bằng PostgreSQL/Redis.
+
+## 7. Bổ sung giai đoạn 2
+
+Module mới: `alerts` (cảnh báo tích hợp), `events` (outbox callback/broker kết quả), `metrics`
+(Prometheus), `settings` (cài đặt lưu DB: giờ yên lặng, cảnh báo, duyệt template), `totp` (2FA),
+`channels/telegram_user` (MTProto), `api/sso` (LDAP, OIDC), `api/webhooks` (DLR, `/metrics`),
+`api/reports` (Excel).
+
+Bảng mới (migration `0002_phase2.sql`): `settings`, `suppressions`, `attachments`, `notification_keys`
+(chống trùng `request_id`), `result_events` (outbox sự kiện), `delivery_events` (DLR gốc),
+`telegram_sessions` (phiên MTProto, mã hoá), `oidc_states`. `notifications` được partition theo tháng
+trên `created_at`.
+
+Luồng gửi bổ sung: kiểm tra danh sách chặn → giờ yên lặng (hoãn) → template đã duyệt → chọn tài khoản
+(xoay vòng sang tài khoản dự phòng theo lượt thử) → gửi → ghi kết quả + sự kiện trong cùng transaction
+→ thất bại hẳn thì tạo tin fallback (kênh tiếp theo). Xem [05-giai-doan-2.md](05-giai-doan-2.md).

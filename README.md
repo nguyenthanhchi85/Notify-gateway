@@ -23,8 +23,12 @@ App nội bộ ──Kafka / RabbitMQ / REST──▶ Notify Gateway ──(fire
 | [docs/02-kien-truc.md](docs/02-kien-truc.md) | Kiến trúc, luồng xử lý, mô hình dữ liệu, bảo mật, mở rộng |
 | [docs/03-dac-ta-api.md](docs/03-dac-ta-api.md) | Định dạng bản tin, REST API, ví dụ Kafka/RabbitMQ/curl/Java, template, cấu hình SMS HTTP |
 | [docs/04-ke-hoach-trien-khai.md](docs/04-ke-hoach-trien-khai.md) | Lịch triển khai, đường găng, Gantt, RACI, tiêu chí nghiệm thu, rủi ro |
+| [docs/05-giai-doan-2.md](docs/05-giai-doan-2.md) | Giai đoạn 2: đính kèm, callback, DLR, failover, giám sát, SSO/2FA, chặn, giờ yên lặng, duyệt template, partition, Excel |
 
 ## Tính năng chính
+
+Giai đoạn 2 (đính kèm, callback, DLR, failover, metrics/cảnh báo, SSO/2FA, danh sách chặn, giờ yên lặng, duyệt template, Excel, Telegram user): xem [docs/05-giai-doan-2.md](docs/05-giai-doan-2.md).
+
 
 - **3 nguồn vào, 1 định dạng**: Kafka (commit offset sau khi lưu), RabbitMQ (ack sau khi lưu), REST + API key.
 - **Kênh gửi**: Telegram Bot · Zalo OA · Zalo ZNS (tự refresh token) · Viber Bot · Email SMTP · SMS Twilio ·
@@ -86,6 +90,10 @@ Chỉ máy gateway (hoặc proxy trong `OUTBOUND_PROXY`) cần ra Internet, tớ
 | Viber | `chatapi.viber.com:443` |
 | Email | SMTP server của bạn (`:587` / `:465` / `:25`) |
 | SMS | domain API của nhà cung cấp SMS / `api.twilio.com:443` |
+| Telegram user (MTProto) | TCP tới DC Telegram (149.154.160.0/20, 91.108.4.0/22, 91.108.56.0/22...) hoặc qua `socks5_proxy` của tài khoản; không đi qua `OUTBOUND_PROXY` |
+
+Chiều vào từ Internet: chỉ cần mở `/webhooks/` (báo cáo giao tin của nhà cung cấp) qua reverse proxy.
+Callback kết quả gọi tới hệ thống nội bộ, không đi qua `OUTBOUND_PROXY`.
 
 `OUTBOUND_PROXY` áp dụng cho các provider HTTP (Telegram, Zalo, Viber, Twilio, HTTP API). SMTP
 kết nối trực tiếp tới mail server – nên dùng mail relay nội bộ hoặc mở firewall riêng cho cổng SMTP.

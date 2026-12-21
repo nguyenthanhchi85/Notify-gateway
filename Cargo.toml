@@ -25,6 +25,9 @@ lapin = { version = "2", optional = true }
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 lettre = { version = "0.11.26", default-features = false, features = ["tokio1-rustls", "smtp-transport", "builder", "hostname", "pool", "ring", "rustls-platform-verifier"] }
 minijinja = { version = "2", features = ["json"] }
+opentelemetry = { version = "0.33", optional = true }
+opentelemetry_sdk = { version = "0.33", optional = true, features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace"], optional = true }
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rand = "0.8"
 rdkafka = { version = "0.40.0", features = ["cmake-build"], optional = true }
@@ -40,6 +43,7 @@ tokio = { version = "1.55.0", features = ["full"] }
 tokio-util = "0.7.20"
 tower-http = { version = "0.7.1", features = ["fs", "trace", "cors"] }
 tracing = "0.1.45"
+tracing-opentelemetry = { version = "0.34", optional = true }
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
@@ -48,6 +52,7 @@ default = ["kafka", "rabbitmq", "telegram-user"]
 telegram-user = ["dep:grammers-client", "dep:grammers-session", "dep:grammers-mtsender", "dep:grammers-tl-types"]
 kafka = ["dep:rdkafka"]
 rabbitmq = ["dep:lapin"]
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 
 [dev-dependencies]
 

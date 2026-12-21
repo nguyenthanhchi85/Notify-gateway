@@ -1,0 +1,40 @@
+# Prometheus alerting rules for Notify Gateway (scrape /metrics).
+groups:
+  - name: notify-gateway
+    rules:
+      - alert: NotifyGatewayDown
+        expr: up{job="notify-gateway"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Notify Gateway {{ $labels.instance }} không phản hồi"
+
+      - alert: NotifyHighFailureRate
+        expr: |
+          sum by (channel) (rate(notify_send_total{result="failed"}[15m]))
+            / clamp_min(sum by (channel) (rate(notify_send_total{result=~"success|failed"}[15m])), 1e-9) > 0.2
+          and sum by (channel) (increase(notify_send_total{result=~"success|failed"}[15m])) > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Kênh {{ $labels.channel }}: tỷ lệ gửi thất bại > 20%"
+
+      - alert: NotifyBacklog
+        expr: notify_queue_oldest_due_seconds > 300
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Có tin đến hạn chờ gửi quá 5 phút (worker quá tải hoặc nhà cung cấp chậm)"
+
+      - alert: NotifyResultCallbacksPiling
+        expr: notify_result_events_pending > 1000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Callback kết quả tới ứng dụng đang dồn ứ ({{ $value }})"
+
+      - alert: NotifyIngestRejects
+        expr: sum(increase(notify_rejected_total[10m])) > 50
+        labels: { severity: info }
+        annotations:
+          summary: "Nhiều bản tin đầu vào bị từ chối trong 10 phút qua"

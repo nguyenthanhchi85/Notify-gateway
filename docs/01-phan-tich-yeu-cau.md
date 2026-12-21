@@ -142,15 +142,23 @@ Internet để gửi thì:
 5. **Provider tuỳ biến HTTP API** thay vì code cứng từng nhà mạng SMS Việt Nam – mỗi đơn vị dùng
    một nhà cung cấp khác nhau, API thay đổi thường xuyên.
 
-## 6. Ngoài phạm vi giai đoạn 1 (đề xuất các giai đoạn sau)
+## 6. Giai đoạn 2 (đã thực hiện)
 
-- Telegram user account (MTProto, đăng nhập bằng số điện thoại + mã).
-- Gửi tệp đính kèm / ảnh (email attachment, Telegram sendPhoto/sendDocument, Zalo ảnh).
-- Callback kết quả: webhook về client hoặc publish sự kiện kết quả lên topic `notify.results`.
-- Nhận trạng thái giao tin (delivery report) từ nhà cung cấp qua webhook (ZNS, SMS DLR, Viber delivered/seen).
-- Failover tài khoản: tài khoản chính lỗi → tự chuyển sang tài khoản dự phòng / kênh khác (Zalo ZNS lỗi → SMS).
-- Prometheus metrics, OpenTelemetry tracing, cảnh báo khi tỉ lệ lỗi cao.
-- Đăng nhập SSO (LDAP/AD, OIDC), 2FA cho admin.
-- Danh sách chặn (blacklist) người nhận / opt-out, khung giờ cấm gửi (quiet hours).
-- Duyệt template 2 bước (maker–checker).
-- Partition bảng `notifications` theo tháng, xuất báo cáo Excel.
+Các chức năng dưới đây trước là "ngoài phạm vi giai đoạn 1", nay đã được code. Chi tiết cách dùng,
+cấu hình và mức độ kiểm chứng: [05-giai-doan-2.md](05-giai-doan-2.md).
+
+| Chức năng | Trạng thái |
+|---|---|
+| Telegram user account (MTProto, đăng nhập bằng số điện thoại + mã, mật khẩu 2 lớp) | Đã code, chưa thử với Telegram thật |
+| Tệp đính kèm (email, Telegram bot/user, SMS HTTP API) | Đã code. Zalo ảnh chưa hỗ trợ |
+| Callback kết quả: webhook có chữ ký HMAC, topic/queue `notify.results` | Đã kiểm thử |
+| Delivery report từ nhà cung cấp (Viber, Zalo, Twilio, SMS HTTP API) | Đã kiểm thử với HTTP API và Viber (giả lập) |
+| Failover tài khoản và fallback kênh (ZNS lỗi → SMS) | Đã kiểm thử |
+| Prometheus metrics, OpenTelemetry tracing, cảnh báo khi lỗi cao / tồn đọng | Đã kiểm thử (OTel chưa nối collector thật) |
+| SSO (LDAP/AD, OIDC), 2FA TOTP cho admin | 2FA đã kiểm thử; LDAP/OIDC chưa thử với máy chủ thật |
+| Danh sách chặn / opt-out, khung giờ cấm gửi (quiet hours) | Đã kiểm thử |
+| Duyệt template 2 bước (maker–checker) | Đã kiểm thử |
+| Partition `notifications` theo tháng, xuất báo cáo Excel | Đã kiểm thử |
+
+Còn để ngỏ cho các giai đoạn sau: giới hạn tốc độ dùng chung giữa nhiều instance (hiện tính theo
+từng process), gửi ảnh qua Zalo, tài khoản Zalo cá nhân (không có API chính thức).

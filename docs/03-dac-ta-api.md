@@ -158,3 +158,12 @@ Ví dụ một nhà cung cấp nhận JSON và trả `{"code":"100", "id": "..."
 Biến có sẵn: `to`, `subject`, `text` (nội dung đã render), `format`, `data`, `id` (UUID bản tin),
 `config`, `secrets`. Dùng `|tojson` để chèn chuỗi an toàn vào JSON. `content_type=form` gửi các
 trường của object JSON dưới dạng form; `method=GET` gửi dưới dạng query string.
+
+## 6. Bổ sung giai đoạn 2
+
+- Trường mới trong bản tin: `attachments`, `fallback`, `category`. Phản hồi có thêm `suppressed`.
+- `POST /api/v1/suppressions`: ứng dụng báo opt-out.
+- `GET /api/v1/notifications/{id}` có thêm `delivery_status`, `delivered_at`, `seen_at`.
+- Callback kết quả (webhook ký HMAC, topic/queue `notify.results`), URL nhận DLR `/webhooks/{account}`, `/metrics`.
+
+Chi tiết và ví dụ: [05-giai-doan-2.md](05-giai-doan-2.md).

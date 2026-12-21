@@ -307,6 +307,10 @@ pub struct NotificationAttempt {
     pub created_at: DateTime<Utc>,
 }
 
+fn ser_is_some<S: serde::Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_bool(v.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,8 +336,4 @@ mod tests {
         assert!(m.send_at.is_some());
         assert_eq!("EMAIL".parse::<Channel>().unwrap(), Channel::Email);
     }
-}
-
-fn ser_is_some<S: serde::Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_bool(v.is_some())
 }

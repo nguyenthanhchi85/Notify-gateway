@@ -41,7 +41,9 @@ button:disabled{opacity:.5}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#eef0f3}
 .s-sent{background:#dafbe1;color:var(--ok)}.s-failed{background:#ffe2d6;color:var(--err)}
 .s-retrying{background:#fff1c2;color:var(--warn)}.s-pending,.s-processing{background:#ddeaff;color:var(--pri)}
-.s-cancelled{background:#eef0f3;color:var(--muted)}
+.s-cancelled{background:#eef0f3;color:var(--muted)}.s-suppressed{background:#f3e8ff;color:#7e22ce}
+.d-delivered,.d-seen{background:#dafbe1;color:var(--ok)}.d-undelivered{background:#ffe2d6;color:var(--err)}
+.tabs{display:flex;gap:4px;margin-bottom:12px}.tabs a{padding:6px 12px;border-radius:6px}.tabs a.on{background:#e4ebfb}
 .muted{color:var(--muted)}
 pre{background:#f6f8fa;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;max-height:320px;font-size:12px;white-space:pre-wrap;word-break:break-all}
 .modal-bg{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto;z-index:10}
@@ -67,8 +69,10 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = v => v === null || v === undefined ? "" : String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtTime = t => t ? new Date(t).toLocaleString("vi-VN") : "";
 const CHANNELS = ["telegram","zalo","viber","email","sms"];
-const STATUSES = ["pending","processing","retrying","sent","failed","cancelled"];
-const ST_VI = {pending:"Chờ gửi",processing:"Đang gửi",retrying:"Chờ gửi lại",sent:"Thành công",failed:"Thất bại",cancelled:"Đã huỷ"};
+const STATUSES = ["pending","processing","retrying","sent","failed","cancelled","suppressed"];
+const ST_VI = {pending:"Chờ gửi",processing:"Đang gửi",retrying:"Chờ gửi lại",sent:"Thành công",failed:"Thất bại",cancelled:"Đã huỷ",suppressed:"Bị chặn"};
+const DS_VI = {sent:"Đã gửi",delivered:"Đã nhận",seen:"Đã xem",undelivered:"Không nhận được"};
+const dbadge = d => d && d !== "sent" ? ` <span class="badge d-${esc(d)}">${esc(DS_VI[d] || d)}</span>` : "";
 let token = localStorage.getItem("ngw_token"), me = null, providers = [];
 
 function toast(msg, ok = true) {
@@ -82,6 +86,13 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
   return data;
 }
+async function download(path, name) {
+  const r = await fetch(path, {headers: {Authorization: "Bearer " + token}});
+  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || ("HTTP " + r.status)); }
+  const url = URL.createObjectURL(await r.blob()); const a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+const fileToB64 = f => new Promise((ok, err) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = err; r.readAsDataURL(f); });
 const badge = s => `<span class="badge s-${esc(s)}">${esc(ST_VI[s] || s)}</span>`;
 function modal(html, onMount) {
   const bg = document.createElement("div"); bg.className = "modal-bg";
@@ -96,29 +107,56 @@ function renderLogin() {
   $("#app").innerHTML = `<div class="login card"><h2>Notify Gateway</h2>
     <form id="lf"><div class="field"><label>Tên đăng nhập</label><input name="u" autocomplete="username" required></div>
     <div class="field"><label>Mật khẩu</label><input name="p" type="password" autocomplete="current-password" required></div>
-    <button class="pri" style="width:100%">Đăng nhập</button></form></div>`;
+    <div class="field" id="otpbox" style="display:none"><label>Mã xác thực 2 lớp (ứng dụng Authenticator)</label><input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></div>
+    <button class="pri" style="width:100%">Đăng nhập</button></form><div id="sso"></div><p class="muted" id="ldapnote"></p></div>`;
+  api("GET", "/api/auth/methods").then(m => {
+    if (m.oidc) $("#sso").innerHTML = `<p style="text-align:center" class="muted">hoặc</p><a href="${esc(m.oidc.url)}"><button style="width:100%">${esc(m.oidc.label)}</button></a>`;
+    if (m.ldap) $("#ldapnote").textContent = "Có thể đăng nhập bằng tài khoản domain (LDAP/AD).";
+  }).catch(() => {});
   $("#lf").onsubmit = async e => {
-    e.preventDefault();
+    e.preventDefault(); const f = e.target;
     try {
-      const r = await api("POST", "/api/auth/login", {username: e.target.u.value, password: e.target.p.value});
+      const r = await api("POST", "/api/auth/login", {username: f.u.value, password: f.p.value, otp: f.otp.value || null});
+      if (r.otp_required) { $("#otpbox").style.display = ""; f.otp.focus(); return toast("Nhập mã xác thực 2 lớp"); }
       token = r.token; localStorage.setItem("ngw_token", token); boot();
     } catch (err) { toast(err.message, false); }
   };
+}
+function setup2fa() {
+  if (me.totp_enabled) {
+    return modal(`<h3>Xác thực 2 lớp đang bật</h3><form><div class="field"><label>Nhập mã hiện tại để tắt</label><input name="c" maxlength="6" required></div>
+      <div class="actions"><button type="button" data-x>Đóng</button><button class="danger">Tắt 2FA</button></div></form>`, (m, close) => {
+      $("[data-x]", m).onclick = close;
+      $("form", m).onsubmit = async e => { e.preventDefault();
+        try { await api("POST", "/api/me/2fa/disable", {code: e.target.c.value}); me.totp_enabled = false; toast("Đã tắt 2FA"); close(); } catch (err) { toast(err.message, false); } };
+    });
+  }
+  api("POST", "/api/me/2fa/setup").then(r => modal(`<h3>Bật xác thực 2 lớp</h3>
+    <p>Quét mã QR bằng Google Authenticator / Microsoft Authenticator / FreeOTP, rồi nhập mã 6 số để xác nhận.</p>
+    <div style="text-align:center">${r.qr_svg}</div><p class="muted">Hoặc nhập khoá: <code>${esc(r.secret)}</code></p>
+    <form><div class="field"><label>Mã 6 số</label><input name="c" maxlength="6" required></div>
+    <div class="actions"><button type="button" data-x>Huỷ</button><button class="pri">Bật 2FA</button></div></form>`, (m, close) => {
+      $("[data-x]", m).onclick = close;
+      $("form", m).onsubmit = async e => { e.preventDefault();
+        try { await api("POST", "/api/me/2fa/enable", {code: e.target.c.value}); me.totp_enabled = true; toast("Đã bật 2FA"); close(); } catch (err) { toast(err.message, false); } };
+    })).catch(e => toast(e.message, false));
 }
 
 // ---------------------------------------------------------------- layout
 const PAGES = {
   dashboard: ["Tổng quan", pageDashboard], history: ["Lịch sử gửi", pageHistory], send: ["Gửi thủ công", pageSend],
   accounts: ["Tài khoản kênh", pageAccounts], templates: ["Template", pageTemplates], clients: ["Ứng dụng client", pageClients],
-  rejects: ["Bản tin bị từ chối", pageRejects], audit: ["Nhật ký quản trị", pageAudit], users: ["Người dùng", pageUsers],
+  suppressions: ["Danh sách chặn", pageSuppressions], reports: ["Báo cáo Excel", pageReports],
+  rejects: ["Bản tin bị từ chối", pageRejects], settings: ["Cài đặt", pageSettings], audit: ["Nhật ký quản trị", pageAudit], users: ["Người dùng", pageUsers],
 };
+const ADMIN_ONLY = ["audit", "users", "settings"];
 async function boot() {
   try { me = await api("GET", "/api/me"); providers = await api("GET", "/api/providers"); }
   catch (e) { return renderLogin(); }
-  $("#app").innerHTML = `<nav><h1>📨 Notify Gateway</h1>${Object.entries(PAGES).filter(([k]) => me.role === "admin" || !["audit","users"].includes(k))
+  $("#app").innerHTML = `<nav><h1>📨 Notify Gateway</h1>${Object.entries(PAGES).filter(([k]) => me.role === "admin" || !ADMIN_ONLY.includes(k))
     .map(([k, [t]]) => `<a data-p="${k}">${t}</a>`).join("")}
-    <div class="user">${esc(me.username)} (${esc(me.role)})<br><a id="chpw">Đổi mật khẩu</a> · <a id="lo">Đăng xuất</a></div></nav><main id="main"></main>`;
-  $("#lo").onclick = logout; $("#chpw").onclick = changePassword;
+    <div class="user">${esc(me.username)} (${esc(me.role)})<br>${me.auth_source === "local" ? `<a id="chpw">Đổi mật khẩu</a> · ` : `<span>${esc(me.auth_source)}</span> · `}<a id="tfa">2FA</a> · <a id="lo">Đăng xuất</a></div></nav><main id="main"></main>`;
+  $("#lo").onclick = logout; $("#chpw") && ($("#chpw").onclick = changePassword); $("#tfa").onclick = setup2fa;
   window.onhashchange = route; route();
 }
 function route() {
@@ -184,11 +222,11 @@ async function pageHistory(id) {
       <div><label>Client</label><input name="client" value="${esc(histFilter.client)}" style="width:130px"></div>
       <div><label>Từ ngày</label><input type="date" name="fromd" value="${esc(histFilter.fromd)}"></div>
       <div><label>Đến ngày</label><input type="date" name="tod" value="${esc(histFilter.tod)}"></div>
-      <div><button class="pri">Lọc</button></div></form></div>
+      <div><button class="pri">Lọc</button></div><div><button type="button" id="xls">⬇ Excel</button></div></form></div>
     <div class="card" style="padding:0;overflow:auto"><table><tr><th>Thời gian</th><th>Kênh</th><th>Người nhận</th><th>Client / nguồn</th><th>Template</th><th>Trạng thái</th><th class="num">Lần</th><th>Lỗi gần nhất</th></tr>
       ${r.items.map(n => `<tr class="click" data-id="${esc(n.id)}"><td>${fmtTime(n.created_at)}${n.send_at ? `<br><small class="muted">lịch: ${fmtTime(n.send_at)}</small>` : ""}</td><td>${esc(n.channel)}<br><small class="muted">${esc(n.account_code)}</small></td>
         <td>${esc(n.recipient)}</td><td>${esc(n.client_code || "–")}<br><small class="muted">${esc(n.source)}</small></td><td>${esc(n.template_code || "(raw)")}</td>
-        <td>${badge(n.status)}</td><td class="num">${n.attempts}/${n.max_attempts}</td><td class="muted" style="max-width:260px">${esc((n.last_error||"").slice(0,120))}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Không có dữ liệu</td></tr>`}
+        <td>${badge(n.status)}${dbadge(n.delivery_status)}${n.parent_id ? '<br><small class="muted">↳ fallback</small>' : ""}${n.category === "marketing" ? '<br><small class="muted">marketing</small>' : ""}</td><td class="num">${n.attempts}/${n.max_attempts}</td><td class="muted" style="max-width:260px">${esc((n.last_error||"").slice(0,120))}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Không có dữ liệu</td></tr>`}
     </table></div>
     <div class="row" style="justify-content:space-between"><span class="muted">${r.total} bản ghi</span>
       <div class="row"><button id="pv" ${histFilter.page<=1?"disabled":""}>‹ Trước</button><span>Trang ${histFilter.page}/${pages}</span><button id="nx" ${histFilter.page>=pages?"disabled":""}>Sau ›</button></div></div>`;
@@ -196,23 +234,30 @@ async function pageHistory(id) {
     histFilter = {page: 1, q: f.q.value, status: f.status.value, channel: f.channel.value, client: f.client.value, fromd: f.fromd.value, tod: f.tod.value,
       from: f.fromd.value ? new Date(f.fromd.value + "T00:00:00").toISOString() : "", to: f.tod.value ? new Date(new Date(f.tod.value + "T00:00:00").getTime() + 86400000).toISOString() : ""};
     route(); };
+  $("#xls").onclick = () => { const q = new URLSearchParams(Object.entries(histFilter).filter(([k, v]) => v !== "" && v != null && !["page","fromd","tod"].includes(k))).toString();
+    download("/api/reports/notifications.xlsx?" + q, "notifications.xlsx").catch(e => toast(e.message, false)); };
   $("#pv").onclick = () => { histFilter.page--; route(); };
   $("#nx").onclick = () => { histFilter.page++; route(); };
   document.querySelectorAll("tr[data-id]").forEach(tr => tr.onclick = () => location.hash = "history/" + tr.dataset.id);
 }
 async function showNotification(id) {
-  const {notification: n, attempts} = await api("GET", "/api/notifications/" + encodeURIComponent(id));
+  const {notification: n, attempts, related, delivery_reports} = await api("GET", "/api/notifications/" + encodeURIComponent(id));
   const canOp = me.role !== "viewer";
-  $("#main").innerHTML = `<p><a href="#history">‹ Lịch sử</a></p><h2>Chi tiết bản tin ${badge(n.status)}</h2>
+  $("#main").innerHTML = `<p><a href="#history">‹ Lịch sử</a></p><h2>Chi tiết bản tin ${badge(n.status)}${dbadge(n.delivery_status)}</h2>
     <div class="card"><div class="two">
       <div><table>${[["ID", n.id], ["Request ID", n.request_id], ["Client", n.client_code], ["Nguồn", n.source], ["IP nguồn", n.source_ip], ["Kênh", n.channel], ["Tài khoản", n.account_code], ["Template", n.template_code], ["Người nhận", n.recipient]].map(([k, v]) => `<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join("")}</table></div>
-      <div><table>${[["Ưu tiên", n.priority], ["Số lần thử", n.attempts + "/" + n.max_attempts], ["Tạo lúc", fmtTime(n.created_at)], ["Lên lịch", fmtTime(n.send_at)], ["Lần thử kế tiếp", ["pending","retrying"].includes(n.status) ? fmtTime(n.next_attempt_at) : ""], ["Gửi lúc", fmtTime(n.sent_at)], ["Message ID (NCC)", n.provider_message_id], ["Lỗi gần nhất", n.last_error]].map(([k, v]) => `<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join("")}</table></div></div>
+      <div><table>${[["Ưu tiên", n.priority], ["Số lần thử", n.attempts + "/" + n.max_attempts], ["Tạo lúc", fmtTime(n.created_at)], ["Lên lịch", fmtTime(n.send_at)], ["Lần thử kế tiếp", ["pending","retrying"].includes(n.status) ? fmtTime(n.next_attempt_at) : ""], ["Gửi lúc", fmtTime(n.sent_at)], ["Message ID (NCC)", n.provider_message_id], ["Đã nhận lúc", fmtTime(n.delivered_at)], ["Đã xem lúc", fmtTime(n.seen_at)], ["Loại", n.category], ["Lỗi gần nhất", n.last_error]].map(([k, v]) => `<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join("")}</table></div></div>
       <div class="actions">${canOp && ["failed","cancelled","retrying"].includes(n.status) ? `<button class="pri" id="rt">Gửi lại</button>` : ""}${canOp && ["pending","retrying"].includes(n.status) ? `<button class="danger" id="cc">Huỷ</button>` : ""}</div></div>
+    ${related.length ? `<div class="card"><b>Chuỗi fallback</b><table>${related.map(r => `<tr class="click" data-rel="${esc(r.id)}"><td>${r.relation === "parent" ? "Tin gốc" : "Gửi thay thế"}</td><td>${esc(r.channel)}</td><td>${esc(r.recipient)}</td><td>${badge(r.status)}</td></tr>`).join("")}</table></div>` : ""}
+    ${(n.fallback || []).length ? `<div class="card"><b>Fallback còn lại nếu thất bại</b><pre>${esc(JSON.stringify(n.fallback, null, 2))}</pre></div>` : ""}
+    ${(n.attachments || []).length ? `<div class="card"><b>Tệp đính kèm</b><ul>${n.attachments.map(a => `<li>${esc(a.name)} <span class="muted">(${esc(a.content_type)}, ${a.size} byte)</span></li>`).join("")}</ul></div>` : ""}
     <div class="card"><b>Nội dung đã gửi</b>${n.subject ? `<p><b>Tiêu đề:</b> ${esc(n.subject)}</p>` : ""}<pre>${esc(n.body ?? "(chưa render)")}</pre>
       <b>Dữ liệu (data)</b><pre>${esc(JSON.stringify(n.data, null, 2))}</pre>${Object.keys(n.metadata||{}).length ? `<b>Metadata</b><pre>${esc(JSON.stringify(n.metadata, null, 2))}</pre>` : ""}</div>
     <div class="card"><b>Các lần gửi</b><table><tr><th>#</th><th>Thời gian</th><th>Kết quả</th><th class="num">ms</th><th>Lỗi / phản hồi</th></tr>
       ${attempts.map(a => `<tr><td>${a.attempt_no}</td><td>${fmtTime(a.created_at)}</td><td>${a.success ? badge("sent") : badge("failed") + (a.retryable ? ' <small class="muted">(có thể thử lại)</small>' : "")}</td><td class="num">${a.duration_ms}</td>
-        <td>${esc(a.error || "")}${a.response ? `<pre>${esc(a.response)}</pre>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">Chưa có</td></tr>`}</table></div>`;
+        <td>${esc(a.error || "")}${a.response ? `<pre>${esc(a.response)}</pre>` : ""}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">Chưa có</td></tr>`}</table></div>
+    ${delivery_reports.length ? `<div class="card"><b>Báo cáo giao tin từ nhà cung cấp</b><table>${delivery_reports.map(d => `<tr><td>${fmtTime(d.at)}</td><td><span class="badge d-${esc(d.event)}">${esc(DS_VI[d.event] || d.event)}</span></td><td><pre style="margin:0;max-height:100px">${esc(JSON.stringify(d.payload))}</pre></td></tr>`).join("")}</table></div>` : ""}`;
+  document.querySelectorAll("[data-rel]").forEach(tr => tr.onclick = () => location.hash = "history/" + tr.dataset.rel);
   const act = async (path, msg) => { try { await api("POST", path); toast(msg); route(); } catch (e) { toast(e.message, false); } };
   $("#rt") && ($("#rt").onclick = () => act(`/api/notifications/${n.id}/retry`, "Đã đưa vào hàng đợi gửi lại"));
   $("#cc") && ($("#cc").onclick = () => confirm("Huỷ bản tin này?") && act(`/api/notifications/${n.id}/cancel`, "Đã huỷ"));
@@ -230,6 +275,10 @@ async function pageSend() {
     <div id="databox" class="field"><label>Dữ liệu template (JSON)</label><textarea name="data">{}</textarea></div>
     <div class="two"><div class="field"><label>Hẹn giờ gửi (tuỳ chọn)</label><input type="datetime-local" name="send_at"></div>
       <div class="field"><label>Ưu tiên (1 cao nhất – 9)</label><input type="number" name="priority" min="1" max="9" value="5"></div></div>
+    <div class="two"><div class="field"><label>Loại tin (khi không dùng template)</label><select name="category"><option value="transactional">Giao dịch</option><option value="marketing">Marketing (theo giờ yên lặng)</option></select></div>
+      <div class="field"><label>Tệp đính kèm (email, telegram, SMS HTTP API)</label><input type="file" name="files" multiple></div></div>
+    <div class="field"><label>Fallback khi thất bại (JSON, tuỳ chọn)</label><textarea name="fallback" style="min-height:60px" placeholder='[{"channel":"sms","template":"otp","to":"0912345678"}]'></textarea>
+      <small>Ví dụ ZNS → SMS: gửi Zalo trước, nếu thất bại hẳn thì tự gửi SMS. "to" chỉ dùng khi có một người nhận.</small></div>
     <div class="actions"><button class="pri">Gửi</button></div></form></div>`;
   const f = $("#sf");
   const sync = () => {
@@ -246,7 +295,9 @@ async function pageSend() {
   f.channel.onchange = sync; f.template.onchange = syncTpl; sync();
   f.onsubmit = async e => { e.preventDefault();
     let data; try { data = JSON.parse(f.data.value || "{}"); } catch { return toast("JSON dữ liệu không hợp lệ", false); }
-    const body = {channel: f.channel.value, recipients: f.to.value.split(/\n|,/).map(s => s.trim()).filter(Boolean),
+    let fallback = []; try { fallback = f.fallback.value.trim() ? JSON.parse(f.fallback.value) : []; } catch { return toast("JSON fallback không hợp lệ", false); }
+    const attachments = await Promise.all([...f.files.files].map(async x => ({name: x.name, content_type: x.type || null, content_base64: await fileToB64(x)})));
+    const body = {fallback, attachments, category: f.category.value,channel: f.channel.value, recipients: f.to.value.split(/\n|,/).map(s => s.trim()).filter(Boolean),
       account: f.account.value || null, template: f.template.value || null, data, priority: +f.priority.value,
       subject: f.subject.value || null, body: f.body.value || null, send_at: f.send_at.value ? new Date(f.send_at.value).toISOString() : null};
     try { const r = await api("POST", "/api/notifications/send", body); toast(`Đã nhận ${r.accepted.length} bản tin`); histFilter = {page: 1, q: r.request_id}; location.hash = "history"; }
@@ -258,13 +309,15 @@ async function pageAccounts() {
   const list = await api("GET", "/api/accounts");
   const isAdmin = me.role === "admin";
   $("#main").innerHTML = `<div class="row" style="justify-content:space-between"><h2>Tài khoản kênh gửi</h2>${isAdmin ? `<button class="pri" id="add">+ Thêm tài khoản</button>` : ""}</div>
-    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Mã</th><th>Tên</th><th>Kênh</th><th>Provider</th><th>Mặc định</th><th>Trạng thái</th><th>Giới hạn/giây</th><th></th></tr>
+    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Mã</th><th>Tên</th><th>Kênh</th><th>Provider</th><th>Mặc định</th><th>Trạng thái</th><th>Giới hạn/giây</th><th>Dự phòng</th><th></th></tr>
     ${list.map(a => `<tr><td><b>${esc(a.code)}</b></td><td>${esc(a.name)}</td><td>${esc(a.channel)}</td><td>${esc(a.provider)}</td><td>${a.is_default ? "★" : ""}</td>
-      <td>${a.enabled ? badge("sent").replace(ST_VI.sent, "Bật") : badge("cancelled").replace(ST_VI.cancelled, "Tắt")}</td><td>${esc(a.rate_limit_per_sec || "–")}</td>
-      <td style="white-space:nowrap">${me.role !== "viewer" ? `<button data-test="${a.id}">Gửi thử</button> ` : ""}${isAdmin ? `<button data-edit="${a.id}">Sửa</button> <button class="danger" data-del="${a.id}">Xoá</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Chưa có tài khoản nào</td></tr>`}</table></div>`;
+      <td>${a.enabled ? badge("sent").replace(ST_VI.sent, "Bật") : badge("cancelled").replace(ST_VI.cancelled, "Tắt")}</td><td>${esc(a.rate_limit_per_sec || "–")}</td><td>${esc((a.fallback_accounts || []).join(", "))}</td>
+      <td style="white-space:nowrap">${a.provider === "telegram_user" ? `<button data-tg="${a.id}">Đăng nhập TG</button> ` : ""}${isAdmin && a.webhook_url ? `<button data-hook="${a.id}">Webhook DLR</button> ` : ""}${me.role !== "viewer" ? `<button data-test="${a.id}">Gửi thử</button> ` : ""}${isAdmin ? `<button data-edit="${a.id}">Sửa</button> <button class="danger" data-del="${a.id}">Xoá</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Chưa có tài khoản nào</td></tr>`}</table></div>`;
   $("#add") && ($("#add").onclick = () => editAccount(null));
   document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editAccount(list.find(a => a.id == b.dataset.edit)));
   document.querySelectorAll("[data-test]").forEach(b => b.onclick = () => testAccount(list.find(a => a.id == b.dataset.test)));
+  document.querySelectorAll("[data-tg]").forEach(b => b.onclick = () => telegramLogin(list.find(a => a.id == b.dataset.tg)));
+  document.querySelectorAll("[data-hook]").forEach(b => b.onclick = () => webhookInfo(list.find(a => a.id == b.dataset.hook)));
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
     if (!confirm("Xoá tài khoản này?")) return;
     try { await api("DELETE", "/api/accounts/" + b.dataset.del); toast("Đã xoá"); route(); } catch (e) { toast(e.message, false); } });
@@ -287,6 +340,7 @@ function editAccount(a) {
     <div class="two"><div class="field"><label>Kênh</label><select name="channel">${CHANNELS.map(c => `<option ${a.channel === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
     <div class="field"><label>Provider</label><select name="provider"></select></div></div>
     <p class="muted" id="pdesc"></p><div id="pfields"></div>
+    <div class="field"><label>Tài khoản dự phòng (failover, cùng kênh, phân tách dấu phẩy)</label><input name="fb" value="${esc((a.fallback_accounts || []).join(", "))}"><small>Lần gửi lỗi sau sẽ thử lần lượt các tài khoản này</small></div>
     <div class="two"><div class="field"><label>Giới hạn tin/giây (tuỳ chọn)</label><input type="number" name="rate" value="${esc(a.rate_limit_per_sec)}"></div>
     <div class="field"><label>&nbsp;</label><label><input type="checkbox" name="is_default" style="width:auto" ${a.is_default ? "checked" : ""}> Tài khoản mặc định của kênh</label>
     <label><input type="checkbox" name="enabled" style="width:auto" ${a.enabled ? "checked" : ""}> Đang bật</label></div></div>
@@ -313,9 +367,40 @@ function editAccount(a) {
         if (el.name.startsWith("s_") && el.value) secrets[el.name.slice(2)] = el.value;
       }
       const body = {code: f.code.value.trim(), name: f.name.value.trim(), channel: f.channel.value, provider: f.provider.value, config, secrets,
-        is_default: f.is_default.checked, enabled: f.enabled.checked, rate_limit_per_sec: f.rate.value ? +f.rate.value : null};
+        is_default: f.is_default.checked, enabled: f.enabled.checked, rate_limit_per_sec: f.rate.value ? +f.rate.value : null,
+        fallback_accounts: f.fb.value.split(",").map(s => s.trim()).filter(Boolean)};
       try { await api(a.id ? "PUT" : "POST", "/api/accounts" + (a.id ? "/" + a.id : ""), body); toast("Đã lưu"); close(); route(); }
       catch (err) { toast(err.message, false); } };
+  });
+}
+function webhookInfo(a) {
+  modal(`<h3>Báo cáo giao tin (DLR) – ${esc(a.code)}</h3>
+    <p>URL nhà cung cấp gọi về khi tin đã nhận / đã xem / không giao được. Chỉ cần mở đường <code>/webhooks/</code> từ Internet vào gateway.</p>
+    <div class="keybox">${esc(a.webhook_url)}</div>
+    <p class="muted">Viber: bấm "Đăng ký" để gọi set_webhook. Zalo: khai báo trong trang ứng dụng Zalo (chọn sự kiện user_received_message, user_seen_message). Twilio: tự gửi kèm mỗi tin. SMS HTTP API: khai báo URL DLR với nhà mạng và cấu hình dlr_* trong tài khoản.</p>
+    <div class="actions"><button data-x>Đóng</button><button id="cp">Sao chép</button>${a.provider === "viber_bot" ? `<button class="pri" id="reg">Đăng ký với Viber</button>` : ""}</div>`, (m, close) => {
+    $("[data-x]", m).onclick = close; $("#cp", m).onclick = () => navigator.clipboard.writeText(a.webhook_url).then(() => toast("Đã sao chép"));
+    $("#reg", m) && ($("#reg", m).onclick = async () => { try { await api("POST", `/api/accounts/${a.id}/register-webhook`); toast("Đã đăng ký webhook"); } catch (e) { toast(e.message, false); } });
+  });
+}
+function telegramLogin(a) {
+  modal(`<h3>Đăng nhập Telegram – ${esc(a.code)}</h3><div id="tgs" class="muted">Đang kiểm tra...</div><form style="display:none" id="tgf"><div class="field"><label id="tgl"></label><input name="v" autocomplete="off"></div></form>
+    <div class="actions"><button data-x>Đóng</button><button id="lo" class="danger" style="display:none">Đăng xuất</button><button id="go" class="pri">Gửi mã đăng nhập</button></div>`, (m, close) => {
+    $("[data-x]", m).onclick = close;
+    let step = "start";
+    const show = r => {
+      $("#lo", m).style.display = r.state === "logged_in" ? "" : "none";
+      if (r.state === "logged_in") { $("#tgs", m).innerHTML = `Đã đăng nhập: <b>${esc(r.user && (r.user.username ? "@" + r.user.username : r.user.first_name))}</b> ${esc(r.user && r.user.phone)}`; $("#tgf", m).style.display = "none"; $("#go", m).textContent = "Đăng nhập lại"; step = "start"; }
+      else if (r.state === "code_sent") { $("#tgs", m).textContent = "Telegram đã gửi mã tới ứng dụng/SMS của số điện thoại tài khoản."; $("#tgl", m).textContent = "Mã đăng nhập"; $("#tgf", m).style.display = ""; $("#go", m).textContent = "Xác nhận mã"; step = "code"; }
+      else if (r.state === "password_required") { $("#tgs", m).textContent = "Tài khoản bật mật khẩu 2 lớp" + (r.hint ? ` (gợi ý: ${r.hint})` : ""); $("#tgl", m).textContent = "Mật khẩu 2 lớp"; $("[name=v]", m).type = "password"; $("[name=v]", m).value = ""; $("#tgf", m).style.display = ""; $("#go", m).textContent = "Xác nhận"; step = "password"; }
+      else { $("#tgs", m).textContent = "Chưa đăng nhập."; $("#tgf", m).style.display = "none"; $("#go", m).textContent = "Gửi mã đăng nhập"; step = "start"; }
+    };
+    const call = async (action, body) => { const b = $("#go", m); b.disabled = true;
+      try { show(await api("POST", `/api/accounts/${a.id}/telegram/${action}`, body)); } catch (e) { toast(e.message, false); } finally { b.disabled = false; } };
+    call("status");
+    $("#go", m).onclick = () => { const v = $("[name=v]", m).value; call(step, step === "code" ? {code: v} : step === "password" ? {password: v} : undefined); };
+    $("#tgf", m).onsubmit = e => { e.preventDefault(); $("#go", m).click(); };
+    $("#lo", m).onclick = () => confirm("Đăng xuất phiên Telegram này?") && call("logout");
   });
 }
 function testAccount(a) {
@@ -336,16 +421,33 @@ async function pageTemplates() {
   const list = await api("GET", "/api/templates");
   const isAdmin = me.role === "admin";
   $("#main").innerHTML = `<div class="row" style="justify-content:space-between"><h2>Template</h2>${isAdmin ? `<button class="pri" id="add">+ Thêm template</button>` : ""}</div>
-    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Mã</th><th>Kênh</th><th>Tên</th><th>Định dạng</th><th>Phiên bản</th><th>Trạng thái</th><th>Cập nhật</th><th></th></tr>
-    ${list.map(t => `<tr><td><b>${esc(t.code)}</b></td><td>${esc(t.channel)}</td><td>${esc(t.name)}</td><td>${esc(t.format)}</td><td>v${t.version}</td><td>${t.enabled ? "Bật" : "Tắt"}</td><td>${fmtTime(t.updated_at)}</td>
-      <td style="white-space:nowrap"><button data-edit="${t.id}">${isAdmin ? "Sửa" : "Xem"}</button>${isAdmin ? ` <button data-copy="${t.id}">Nhân bản</button> <button class="danger" data-del="${t.id}">Xoá</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Chưa có template</td></tr>`}</table></div>
+    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Mã</th><th>Kênh</th><th>Tên</th><th>Định dạng</th><th>Phiên bản</th><th>Loại</th><th>Duyệt</th><th>Trạng thái</th><th>Cập nhật</th><th></th></tr>
+    ${list.map(t => `<tr><td><b>${esc(t.code)}</b></td><td>${esc(t.channel)}</td><td>${esc(t.name)}</td><td>${esc(t.format)}</td><td>v${t.version}</td><td>${t.category === "marketing" ? "Marketing" : "Giao dịch"}</td>
+      <td>${t.approval_status === "pending" ? `<span class="badge s-retrying">Chờ duyệt</span>` : t.pending_changes ? `<span class="badge s-retrying">Có thay đổi chờ duyệt</span>` : `<span class="badge s-sent">Đã duyệt</span>`}
+        ${t.pending_by ? `<br><small class="muted">bởi ${esc(t.pending_by)}</small>` : ""}</td><td>${t.enabled ? "Bật" : "Tắt"}</td><td>${fmtTime(t.updated_at)}</td>
+      <td style="white-space:nowrap">${isAdmin && (t.approval_status === "pending" || t.pending_changes) ? `<button data-rev="${t.id}">Duyệt</button> ` : ""}<button data-edit="${t.id}">${isAdmin ? "Sửa" : "Xem"}</button>${isAdmin ? ` <button data-copy="${t.id}">Nhân bản</button> <button class="danger" data-del="${t.id}">Xoá</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Chưa có template</td></tr>`}</table></div>
     <div class="card muted">Cú pháp Jinja2: <code>{{ ten_bien }}</code>, <code>{% if x %}...{% endif %}</code>, <code>{% for i in items %}...{% endfor %}</code>. Bộ lọc: <code>{{ so_tien|money }}</code> → 1.500.000, <code>{{ stk|mask }}</code> → ******6789, <code>upper</code>, <code>default("...")</code>. Thiếu biến sẽ báo lỗi (không gửi nội dung thiếu).</div>`;
   $("#add") && ($("#add").onclick = () => editTemplate(null));
   document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editTemplate(list.find(t => t.id == b.dataset.edit)));
+  document.querySelectorAll("[data-rev]").forEach(b => b.onclick = () => reviewTemplate(list.find(t => t.id == b.dataset.rev)));
   document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => { const t = {...list.find(t => t.id == b.dataset.copy)}; delete t.id; t.code += "_copy"; editTemplate(t); });
   document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
     if (!confirm("Xoá template?")) return;
     try { await api("DELETE", "/api/templates/" + b.dataset.del); toast("Đã xoá"); route(); } catch (e) { toast(e.message, false); } });
+}
+function reviewTemplate(t) {
+  const ch = t.pending_changes;
+  const rows = ch ? ["name", "subject", "body", "format", "category", "provider_template_id", "enabled"].filter(k => JSON.stringify(ch[k] ?? null) !== JSON.stringify(t[k] ?? null))
+    .map(k => `<tr><th>${k}</th><td><pre>${esc(typeof t[k] === "string" ? t[k] : JSON.stringify(t[k]))}</pre></td><td><pre>${esc(typeof ch[k] === "string" ? ch[k] : JSON.stringify(ch[k]))}</pre></td></tr>`).join("") : "";
+  modal(`<h3>Duyệt template ${esc(t.code)} (${esc(t.channel)})</h3>
+    <p class="muted">Người đề xuất: <b>${esc(t.pending_by || "?")}</b> lúc ${fmtTime(t.pending_at)}. Người duyệt phải là admin khác (maker-checker).</p>
+    ${ch ? `<table><tr><th></th><th>Đang dùng</th><th>Đề xuất</th></tr>${rows || '<tr><td colspan="3" class="muted">Không khác biệt</td></tr>'}</table>` : `<b>Nội dung</b><pre>${esc(t.body)}</pre>`}
+    <div class="actions"><button data-x>Đóng</button><button class="danger" id="rj">Từ chối</button><button class="pri" id="ap">Duyệt</button></div>`, (m, close) => {
+    $("[data-x]", m).onclick = close;
+    const act = async (a, msg) => { try { await api("POST", `/api/templates/${t.id}/${a}`); toast(msg); close(); route(); } catch (e) { toast(e.message, false); } };
+    $("#ap", m).onclick = () => act("approve", "Đã duyệt");
+    $("#rj", m).onclick = () => confirm(ch ? "Bỏ thay đổi đề xuất?" : "Từ chối và xoá template chưa từng được duyệt?") && act("reject", "Đã từ chối");
+  });
 }
 function editTemplate(t) {
   t = t || {channel: "telegram", format: "text", sample_data: {}, enabled: true, body: ""};
@@ -354,6 +456,8 @@ function editTemplate(t) {
       <div class="field"><label>Tên</label><input name="name" value="${esc(t.name)}" required></div></div>
     <div class="two"><div class="field"><label>Kênh</label><select name="channel">${CHANNELS.map(c => `<option ${t.channel === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
       <div class="field"><label>Định dạng</label><select name="format">${["text","html","markdown"].map(c => `<option ${t.format === c ? "selected" : ""}>${c}</option>`).join("")}</select></div></div>
+    <div class="field"><label>Loại</label><select name="category"><option value="transactional">Giao dịch (OTP, biến động số dư…)</option><option value="marketing" ${t.category === "marketing" ? "selected" : ""}>Marketing (áp dụng giờ yên lặng)</option></select></div>
+    ${t.pending_changes ? `<p class="badge s-retrying">Đang có thay đổi chờ duyệt – lưu lần nữa sẽ thay thế đề xuất đó</p>` : ""}
     <div class="field"><label>Tiêu đề (email)</label><input name="subject" value="${esc(t.subject)}"></div>
     <div class="field"><label>Nội dung</label><textarea name="body" style="min-height:140px" required>${esc(t.body)}</textarea></div>
     <div class="two"><div class="field"><label>Provider template id (vd: template_id Zalo ZNS)</label><input name="ptid" value="${esc(t.provider_template_id)}"></div>
@@ -371,8 +475,9 @@ function editTemplate(t) {
     f.onsubmit = async e => { e.preventDefault();
       let sample; try { sample = JSON.parse(f.sample.value || "{}"); } catch { return toast("JSON dữ liệu mẫu không hợp lệ", false); }
       const body = {code: f.code.value.trim(), name: f.name.value, channel: f.channel.value, format: f.format.value, subject: f.subject.value || null,
-        body: f.body.value, provider_template_id: f.ptid.value || null, sample_data: sample, enabled: f.enabled.checked};
-      try { await api(t.id ? "PUT" : "POST", "/api/templates" + (t.id ? "/" + t.id : ""), body); toast("Đã lưu"); close(); route(); }
+        body: f.body.value, provider_template_id: f.ptid.value || null, sample_data: sample, enabled: f.enabled.checked, category: f.category.value};
+      try { const r = await api(t.id ? "PUT" : "POST", "/api/templates" + (t.id ? "/" + t.id : ""), body);
+        toast(r.approval_status === "pending" || r.pending_changes ? "Đã lưu – chờ admin khác duyệt" : "Đã lưu"); close(); route(); }
       catch (err) { toast(err.message, false); } };
   });
 }
@@ -385,10 +490,10 @@ async function pageClients() {
   $("#main").innerHTML = `<div class="row" style="justify-content:space-between"><h2>Ứng dụng client</h2>${isAdmin ? `<button class="pri" id="add">+ Thêm ứng dụng</button>` : ""}</div>
     <div class="card muted">Mỗi hệ thống nội bộ được cấp 1 API key (gọi REST) hoặc khai báo trường <code>"client"</code> trong bản tin Kafka/RabbitMQ.
       Chính sách cho phép giới hạn kênh, tài khoản, template; tắt "nội dung tự do" để buộc dùng template đã duyệt (chống lộ dữ liệu ra ngoài).</div>
-    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Mã</th><th>Tên</th><th>API key</th><th>Kênh</th><th>Tài khoản</th><th>Template</th><th>ND tự do</th><th>IP</th><th>Giới hạn/phút</th><th>TT</th><th></th></tr>
+    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Mã</th><th>Tên</th><th>API key</th><th>Kênh</th><th>Tài khoản</th><th>Template</th><th>ND tự do</th><th>IP</th><th>Giới hạn/phút</th><th>Callback</th><th>TT</th><th></th></tr>
     ${list.map(c => `<tr><td><b>${esc(c.code)}</b></td><td>${esc(c.name)}</td><td><code>${esc(c.api_key_prefix)}…</code></td><td>${arr(c.allowed_channels)}</td><td>${arr(c.allowed_accounts)}</td><td>${arr(c.allowed_templates)}</td>
-      <td>${c.allow_raw_content ? "Cho phép" : "Cấm"}</td><td>${arr(c.ip_allowlist)}</td><td>${esc(c.rate_limit_per_min || "–")}</td><td>${c.enabled ? "Bật" : "Tắt"}</td>
-      <td style="white-space:nowrap">${isAdmin ? `<button data-edit="${c.id}">Sửa</button> <button data-rot="${c.id}">Đổi key</button> <button class="danger" data-del="${c.id}">Xoá</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="11" class="muted">Chưa có ứng dụng</td></tr>`}</table></div>`;
+      <td>${c.allow_raw_content ? "Cho phép" : "Cấm"}</td><td>${arr(c.ip_allowlist)}</td><td>${esc(c.rate_limit_per_min || "–")}</td><td>${c.callback_url ? `<small>${esc(c.callback_url)}</small>${c.has_callback_secret ? " 🔑" : ""}` : "–"}</td><td>${c.enabled ? "Bật" : "Tắt"}</td>
+      <td style="white-space:nowrap">${isAdmin ? `<button data-edit="${c.id}">Sửa</button> <button data-rot="${c.id}">Đổi key</button> <button class="danger" data-del="${c.id}">Xoá</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="12" class="muted">Chưa có ứng dụng</td></tr>`}</table></div>`;
   $("#add") && ($("#add").onclick = () => editClient(null));
   document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editClient(list.find(c => c.id == b.dataset.edit)));
   document.querySelectorAll("[data-rot]").forEach(b => b.onclick = async () => {
@@ -405,7 +510,9 @@ function showKey(key) {
   });
 }
 function editClient(c) {
-  c = c || {allowed_channels: [], allowed_accounts: [], allowed_templates: [], ip_allowlist: [], max_recipients: 100, enabled: true, allow_raw_content: false};
+  c = c || {allowed_channels: [], allowed_accounts: [], allowed_templates: [], ip_allowlist: [], max_recipients: 100, enabled: true, allow_raw_content: false,
+    callback_events: ["sent","failed","delivered","seen","suppressed"], max_attachment_bytes: 5242880};
+  const EVENTS = ["sent","failed","delivered","seen","undelivered","suppressed","cancelled"];
   const j = v => (v || []).join(", ");
   modal(`<h3>${c.id ? "Sửa" : "Thêm"} ứng dụng client</h3><form>
     <div class="two"><div class="field"><label>Mã (client code)</label><input name="code" value="${esc(c.code)}" required></div>
@@ -418,6 +525,13 @@ function editClient(c) {
     <div class="two"><div class="field"><label>Giới hạn tin/phút</label><input type="number" name="rate" value="${esc(c.rate_limit_per_min)}"></div>
       <div class="field"><label>Số người nhận tối đa/yêu cầu</label><input type="number" name="maxr" value="${esc(c.max_recipients)}"></div></div>
     <label><input type="checkbox" name="raw" style="width:auto" ${c.allow_raw_content ? "checked" : ""}> Cho phép gửi nội dung tự do (không qua template)</label>
+    <div class="two"><div class="field"><label><input type="checkbox" name="att" style="width:auto" ${c.allow_attachments ? "checked" : ""}> Cho phép gửi tệp đính kèm</label></div>
+      <div class="field"><label>Dung lượng đính kèm tối đa/yêu cầu (byte)</label><input type="number" name="attmax" value="${esc(c.max_attachment_bytes)}"></div></div>
+    <b>Callback kết quả</b>
+    <div class="field"><label>URL nhận kết quả (POST JSON, ký HMAC-SHA256)</label><input name="cb" value="${esc(c.callback_url)}" placeholder="http://app-noi-bo/notify-callback"></div>
+    <div class="two"><div class="field"><label>Khoá ký (secret)</label><input name="cbs" type="password" autocomplete="off" placeholder="${c.has_callback_secret ? "•••••• (đã lưu – để trống nếu không đổi)" : ""}"></div>
+      <div class="field"><label>&nbsp;</label>${c.has_callback_secret ? `<label><input type="checkbox" name="cbclear" style="width:auto"> Xoá khoá ký</label>` : ""}</div></div>
+    <div class="field"><label>Sự kiện</label><div class="row">${EVENTS.map(ev => `<label style="width:auto"><input type="checkbox" name="ev" value="${ev}" style="width:auto" ${(c.callback_events || []).includes(ev) ? "checked" : ""}> ${ev}</label>`).join("")}</div></div>
     <label><input type="checkbox" name="enabled" style="width:auto" ${c.enabled ? "checked" : ""}> Đang bật</label>
     <div class="actions"><button type="button" data-x>Huỷ</button><button class="pri">Lưu</button></div></form>`, (m, close) => {
     const f = $("form", m); $("[data-x]", m).onclick = close;
@@ -426,7 +540,9 @@ function editClient(c) {
       const body = {code: f.code.value.trim(), name: f.name.value, description: f.description.value || null,
         allowed_channels: [...f.querySelectorAll("[name=ch]:checked")].map(x => x.value), allowed_accounts: split(f.acc.value), allowed_templates: split(f.tpl.value),
         ip_allowlist: split(f.ip.value), rate_limit_per_min: f.rate.value ? +f.rate.value : null, max_recipients: +f.maxr.value || 100,
-        allow_raw_content: f.raw.checked, enabled: f.enabled.checked};
+        allow_raw_content: f.raw.checked, enabled: f.enabled.checked, allow_attachments: f.att.checked, max_attachment_bytes: +f.attmax.value || 0,
+        callback_url: f.cb.value.trim() || null, callback_secret: f.cbs.value || null, clear_callback_secret: !!(f.cbclear && f.cbclear.checked),
+        callback_events: [...f.querySelectorAll("[name=ev]:checked")].map(x => x.value)};
       try { const r = await api(c.id ? "PUT" : "POST", "/api/clients" + (c.id ? "/" + c.id : ""), body); close(); toast("Đã lưu"); if (r.api_key) showKey(r.api_key); route(); }
       catch (err) { toast(err.message, false); } };
   });
@@ -448,8 +564,12 @@ async function pageUsers() {
   const list = await api("GET", "/api/users");
   $("#main").innerHTML = `<div class="row" style="justify-content:space-between"><h2>Người dùng quản trị</h2><button class="pri" id="add">+ Thêm</button></div>
     <div class="card muted">Vai trò: <b>admin</b> – toàn quyền cấu hình; <b>operator</b> – gửi thủ công, gửi lại, huỷ, gửi thử; <b>viewer</b> – chỉ xem.</div>
-    <div class="card" style="padding:0"><table><tr><th>Tên đăng nhập</th><th>Vai trò</th><th>Trạng thái</th><th>Tạo lúc</th><th></th></tr>
-    ${list.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.role)}</td><td>${u.enabled ? "Bật" : "Tắt"}</td><td>${fmtTime(u.created_at)}</td><td><button data-edit="${u.id}">Sửa</button></td></tr>`).join("")}</table></div>`;
+    <div class="card" style="padding:0"><table><tr><th>Tên đăng nhập</th><th>Nguồn</th><th>Vai trò</th><th>2FA</th><th>Trạng thái</th><th>Đăng nhập gần nhất</th><th></th></tr>
+    ${list.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.auth_source)}</td><td>${esc(u.role)}</td><td>${u.totp_enabled ? "✔" : ""}</td><td>${u.enabled ? "Bật" : "Tắt"}</td><td>${fmtTime(u.last_login_at)}</td>
+      <td><button data-edit="${u.id}">Sửa</button>${u.totp_enabled ? ` <button data-r2="${u.id}">Đặt lại 2FA</button>` : ""}</td></tr>`).join("")}</table></div>
+    <div class="card muted">Người dùng LDAP/SSO được tạo tự động khi đăng nhập lần đầu; vai trò lấy theo nhóm (cấu hình LDAP_ROLE_GROUPS / OIDC_ROLE_MAP) và cập nhật mỗi lần đăng nhập.</div>`;
+  document.querySelectorAll("[data-r2]").forEach(b => b.onclick = async () => { if (!confirm("Tắt 2FA của người dùng này (khi mất điện thoại)?")) return;
+    try { await api("POST", `/api/users/${b.dataset.r2}/reset-2fa`); toast("Đã đặt lại 2FA"); route(); } catch (e) { toast(e.message, false); } });
   const edit = u => modal(`<h3>${u ? "Sửa" : "Thêm"} người dùng</h3><form>
     <div class="field"><label>Tên đăng nhập</label><input name="username" value="${esc(u && u.username)}" ${u ? "disabled" : "required"}></div>
     <div class="field"><label>Mật khẩu ${u ? "(để trống nếu không đổi)" : ""}</label><input type="password" name="password" ${u ? "" : "required"} minlength="8"></div>
@@ -465,6 +585,83 @@ async function pageUsers() {
   document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => edit(list.find(u => u.id == b.dataset.edit)));
 }
 
+// ---------------------------------------------------------------- suppressions
+let supQ = "";
+async function pageSuppressions() {
+  const r = await api("GET", "/api/suppressions?page_size=500&q=" + encodeURIComponent(supQ));
+  const canOp = me.role !== "viewer";
+  $("#main").innerHTML = `<div class="row" style="justify-content:space-between"><h2>Danh sách chặn (blacklist / opt-out)</h2>${canOp ? `<button class="pri" id="add">+ Thêm / nhập danh sách</button>` : ""}</div>
+    <div class="card muted">Người nhận trong danh sách sẽ không được gửi (bản tin ghi nhận trạng thái <b>Bị chặn</b>). Ứng dụng có thể tự báo opt-out qua <code>POST /api/v1/suppressions</code>. Số điện thoại được chuẩn hoá về dạng 84xxxxxxxxx, email về chữ thường.</div>
+    <div class="card"><form id="sq" class="row"><div style="flex:1"><label>Tìm</label><input name="q" value="${esc(supQ)}"></div><div><button>Tìm</button></div></form></div>
+    <div class="card" style="padding:0;overflow:auto"><table><tr><th>Người nhận</th><th>Kênh</th><th>Lý do</th><th>Nguồn</th><th>Người thêm</th><th>Hết hạn</th><th>Thêm lúc</th><th></th></tr>
+    ${r.items.map(x => `<tr><td><b>${esc(x.recipient)}</b></td><td>${esc(x.channel || "tất cả")}</td><td>${esc(x.reason)}</td><td>${esc(x.source)}</td><td>${esc(x.created_by)}</td><td>${fmtTime(x.expires_at) || "–"}</td><td>${fmtTime(x.created_at)}</td>
+      <td>${canOp ? `<button class="danger" data-del="${x.id}">Gỡ</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">Trống</td></tr>`}</table></div><p class="muted">${r.total} mục</p>`;
+  $("#sq").onsubmit = e => { e.preventDefault(); supQ = e.target.q.value; route(); };
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if (!confirm("Gỡ khỏi danh sách chặn?")) return;
+    try { await api("DELETE", "/api/suppressions/" + b.dataset.del); toast("Đã gỡ"); route(); } catch (e) { toast(e.message, false); } });
+  $("#add") && ($("#add").onclick = () => modal(`<h3>Thêm vào danh sách chặn</h3><form>
+    <div class="field"><label>Người nhận (mỗi dòng / dấu phẩy một mục; có thể dán từ Excel)</label><textarea name="t" required></textarea></div>
+    <div class="two"><div class="field"><label>Kênh</label><select name="ch"><option value="">Tất cả kênh</option>${CHANNELS.map(c => `<option>${c}</option>`).join("")}</select></div>
+      <div class="field"><label>Hết hạn (tuỳ chọn)</label><input type="datetime-local" name="exp"></div></div>
+    <div class="field"><label>Lý do</label><input name="reason" placeholder="khách hàng từ chối nhận tin"></div>
+    <div class="actions"><button type="button" data-x>Huỷ</button><button class="pri">Thêm</button></div></form>`, (m, close) => {
+    $("[data-x]", m).onclick = close;
+    $("form", m).onsubmit = async e => { e.preventDefault(); const f = e.target;
+      try { const r = await api("POST", "/api/suppressions", {text: f.t.value, channel: f.ch.value || null, reason: f.reason.value || null, expires_at: f.exp.value ? new Date(f.exp.value).toISOString() : null});
+        toast(`Đã thêm ${r.added} mục`); close(); route(); } catch (err) { toast(err.message, false); } };
+  }));
+}
+
+// ---------------------------------------------------------------- reports
+async function pageReports() {
+  const d = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  $("#main").innerHTML = `<h2>Báo cáo Excel</h2>
+    <div class="card"><b>Báo cáo tổng hợp</b><p class="muted">Theo ngày và kênh, theo ứng dụng, theo tài khoản, các lỗi thường gặp.</p>
+      <form id="rs" class="row"><div><label>Từ ngày</label><input type="date" name="f" value="${d(30)}"></div><div><label>Đến ngày</label><input type="date" name="t" value="${d(0)}"></div>
+      <div><button class="pri">⬇ Tải tổng hợp</button></div></form></div>
+    <div class="card"><b>Chi tiết bản tin</b><p class="muted">Xuất từ trang <a href="#history">Lịch sử gửi</a> (nút "⬇ Excel") theo bộ lọc đang chọn, tối đa 200.000 dòng.</p></div>`;
+  $("#rs").onsubmit = e => { e.preventDefault(); const f = e.target;
+    const from = new Date(f.f.value + "T00:00:00").toISOString(), to = new Date(new Date(f.t.value + "T00:00:00").getTime() + 86400000).toISOString();
+    download(`/api/reports/summary.xlsx?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, `bao-cao_${f.f.value}_${f.t.value}.xlsx`).catch(err => toast(err.message, false)); };
+}
+
+// ---------------------------------------------------------------- settings
+async function pageSettings() {
+  const [q, al, ap, accounts] = await Promise.all([api("GET", "/api/settings/quiet_hours"), api("GET", "/api/settings/alerts"), api("GET", "/api/settings/template_approval"), api("GET", "/api/accounts")]);
+  const chk = (n, v) => `<input type="checkbox" name="${n}" style="width:auto" ${v ? "checked" : ""}>`;
+  $("#main").innerHTML = `<h2>Cài đặt</h2>
+    <div class="card"><b>Giờ yên lặng (quiet hours)</b><p class="muted">Tin thuộc loại đã chọn đến trong khung giờ này sẽ được giữ lại và gửi khi hết khung giờ. Tin giao dịch (OTP…) không bị ảnh hưởng nếu không chọn.</p>
+      <form id="fq"><label>${chk("enabled", q.enabled)} Bật</label>
+      <div class="row"><div><label>Từ</label><input type="time" name="start" value="${esc(q.start)}"></div><div><label>Đến</label><input type="time" name="end" value="${esc(q.end)}"></div>
+        <div><label>Múi giờ (phút so với UTC)</label><input type="number" name="off" value="${q.utc_offset_minutes}"></div></div>
+      <div class="field"><label>Áp dụng cho kênh (không chọn = tất cả)</label><div class="row">${CHANNELS.map(c => `<label style="width:auto"><input type="checkbox" name="ch" value="${c}" style="width:auto" ${q.channels.includes(c) ? "checked" : ""}> ${c}</label>`).join("")}</div></div>
+      <div class="field"><label>Loại tin</label><div class="row">${[["marketing","Marketing"],["transactional","Giao dịch"]].map(([v,t]) => `<label style="width:auto"><input type="checkbox" name="cat" value="${v}" style="width:auto" ${q.categories.includes(v) ? "checked" : ""}> ${t}</label>`).join("")}</div></div>
+      <div class="actions"><button class="pri">Lưu</button></div></form></div>
+    <div class="card"><b>Duyệt template (maker-checker)</b><form id="fa"><label>${chk("required", ap.required)} Thay đổi template phải được một admin khác duyệt trước khi có hiệu lực</label><div class="actions"><button class="pri">Lưu</button></div></form></div>
+    <div class="card"><b>Cảnh báo vận hành</b><p class="muted">Gửi cảnh báo qua chính gateway (ví dụ vào nhóm Telegram vận hành). Kiểm tra mỗi phút, không lặp lại trong thời gian chờ.</p>
+      <form id="fl"><label>${chk("enabled", al.enabled)} Bật</label>
+      <div class="two"><div class="field"><label>Gửi bằng tài khoản</label><select name="account"><option value="">--</option>${accounts.map(a => `<option value="${esc(a.code)}" ${a.code === al.account ? "selected" : ""}>${esc(a.code)} (${esc(a.channel)})</option>`).join("")}</select></div>
+        <div class="field"><label>Người nhận (phân tách dấu phẩy)</label><input name="to" value="${esc(al.recipients.join(", "))}"></div></div>
+      <div class="grid"><div><label>Tỷ lệ lỗi ≥ (%)</label><input type="number" name="rate" value="${al.failure_rate_pct}"></div><div><label>với tối thiểu (tin)</label><input type="number" name="minv" value="${al.min_volume}"></div>
+        <div><label>trong (phút)</label><input type="number" name="win" value="${al.window_minutes}"></div><div><label>Tồn đọng ≥ (tin)</label><input type="number" name="bl" value="${al.backlog_threshold}"></div>
+        <div><label>Callback tồn ≥</label><input type="number" name="ebl" value="${al.events_backlog_threshold}"></div><div><label>Token Zalo còn &lt; (giờ)</label><input type="number" name="tok" value="${al.token_expiry_hours}"></div>
+        <div><label>Không lặp lại trong (phút)</label><input type="number" name="cd" value="${al.cooldown_minutes}"></div></div>
+      <div class="actions"><button class="pri">Lưu</button></div></form>
+      <p class="muted">Prometheus: <code>GET /metrics</code> (header <code>Authorization: Bearer METRICS_TOKEN</code>), luật cảnh báo mẫu ở <code>deploy/prometheus-alerts.yml</code>.</p></div>`;
+  const save = async (key, body) => { try { await api("PUT", "/api/settings/" + key, body); toast("Đã lưu"); } catch (e) { toast(e.message, false); } };
+  $("#fq").onsubmit = e => { e.preventDefault(); const f = e.target;
+    save("quiet_hours", {enabled: f.enabled.checked, start: f.start.value, end: f.end.value, utc_offset_minutes: +f.off.value,
+      channels: [...f.querySelectorAll("[name=ch]:checked")].map(x => x.value), categories: [...f.querySelectorAll("[name=cat]:checked")].map(x => x.value)}); };
+  $("#fa").onsubmit = e => { e.preventDefault(); save("template_approval", {required: e.target.required.checked}); };
+  $("#fl").onsubmit = e => { e.preventDefault(); const f = e.target;
+    save("alerts", {enabled: f.enabled.checked, account: f.account.value, recipients: f.to.value.split(",").map(s => s.trim()).filter(Boolean),
+      failure_rate_pct: +f.rate.value, min_volume: +f.minv.value, window_minutes: +f.win.value, backlog_threshold: +f.bl.value,
+      events_backlog_threshold: +f.ebl.value, token_expiry_hours: +f.tok.value, cooldown_minutes: +f.cd.value}); };
+}
+
+// SSO redirect: /#sso=<token> or /#sso_error=<message>
+if (location.hash.startsWith("#sso=")) { token = location.hash.slice(5); localStorage.setItem("ngw_token", token); history.replaceState(null, "", "/"); }
+else if (location.hash.startsWith("#sso_error=")) { const m = decodeURIComponent(location.hash.slice(11)); history.replaceState(null, "", "/"); setTimeout(() => toast("SSO: " + m, false), 100); }
 token ? boot() : renderLogin();
 </script>
 </body>

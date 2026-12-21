@@ -429,9 +429,9 @@ pub async fn ingest(state: &AppState, mut msg: IncomingMessage, ctx: &IngestCont
             )
             .await?;
             suppressed.push(recipient.clone());
-        } else {
-            accepted.push(Accepted { recipient: recipient.clone(), id });
         }
+        // Suppressed recipients are accepted too (recorded, queryable) but never sent.
+        accepted.push(Accepted { recipient: recipient.clone(), id });
     }
     tx.commit().await?;
     crate::metrics::METRICS.ingested(&ctx.source, channel.as_str(), accepted.len() as u64);

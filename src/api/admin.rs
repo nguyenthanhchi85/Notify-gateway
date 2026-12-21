@@ -955,7 +955,7 @@ async fn telegram_login(
     State(state): State<AppState>,
     auth: AdminAuth,
     Path((id, action)): Path<(i64, String)>,
-    body: Option<Json<TelegramLoginReq>>,
+    body: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
     #[cfg(feature = "telegram-user")]
     {
@@ -968,7 +968,7 @@ async fn telegram_login(
             return Err(ApiError::bad_request("not a telegram_user account"));
         }
         let ctx = crate::dispatcher::account_ctx(&state, &acc)?;
-        let req = body.map(|b| b.0).unwrap_or_default();
+        let req: TelegramLoginReq = serde_json::from_slice(&body).unwrap_or_default();
         let r = match action.as_str() {
             "status" => tg::status(&state.deps, &ctx).await,
             "start" => tg::login_start(&state.deps, &ctx).await,
@@ -1048,7 +1048,12 @@ struct SuppressionFilter {
 
 async fn list_suppressions(State(state): State<AppState>, _auth: AdminAuth, Query(f): Query<SuppressionFilter>) -> ApiResult<Json<Value>> {
     let (limit, offset) = Page { page: f.page, page_size: f.page_size }.limit_offset();
-    let q = f.q.filter(|s| !s.trim().is_empty()).map(|s| format!("%{}%", s.trim().to_lowercase()));
+    let q = f.q.filter(|s| !s.trim().is_empty()).map(|s| {
+        let t = s.trim();
+        // phone fragments are stored normalised (0912... -> 84912...)
+        let t = if t.starts_with('0') && t.chars().all(|c| c.is_ascii_digit()) { crate::channels::normalize_vn_phone(t) } else { t.to_lowercase() };
+        format!("%{}%", t.replace('%', "\\%").replace('_', "\\_"))
+    });
     let rows: Vec<SuppressionRow> = sqlx::query_as(
         "SELECT * FROM suppressions WHERE ($1::text IS NULL OR recipient LIKE $1) ORDER BY id DESC LIMIT $2 OFFSET $3",
     )
