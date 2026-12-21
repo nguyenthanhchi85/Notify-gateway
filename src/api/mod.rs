@@ -2,6 +2,9 @@ pub mod admin;
 pub mod auth;
 pub mod client_api;
 pub mod notifications;
+pub mod reports;
+pub mod sso;
+pub mod webhooks;
 
 use crate::ingest::IngestError;
 use crate::state::AppState;
@@ -177,14 +180,26 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/notifications", post(client_api::submit))
         .route("/api/v1/notifications/{id}", get(client_api::get_one))
         .route("/api/v1/requests/{request_id}", get(client_api::get_request))
+        .route("/api/v1/suppressions", post(client_api::add_suppression))
         // --- Admin auth ---
         .route("/api/auth/login", post(auth::login))
         .route("/api/me", get(auth::me))
         .route("/api/me/password", post(auth::change_password))
+        .route("/api/auth/methods", get(auth::methods))
+        .route("/api/auth/oidc/start", get(sso::oidc_start))
+        .route("/api/auth/oidc/callback", get(sso::oidc_callback))
+        .route("/api/me/2fa/setup", post(auth::totp_setup))
+        .route("/api/me/2fa/enable", post(auth::totp_enable))
+        .route("/api/me/2fa/disable", post(auth::totp_disable))
+        // --- Delivery reports from providers (the only path to expose to the Internet) ---
+        .route("/webhooks/{account}", get(webhooks::receive_get).post(webhooks::receive))
+        // --- Prometheus ---
+        .route("/metrics", get(webhooks::metrics))
         // --- Admin ---
         .merge(admin::routes())
         .merge(notifications::routes())
-        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .merge(reports::routes())
+        .layer(DefaultBodyLimit::max(state.cfg.max_body_bytes))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state)
 }

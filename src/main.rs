@@ -8,7 +8,6 @@ mod events;
 mod ingest;
 mod metrics;
 mod models;
-mod reports;
 mod settings;
 mod ratelimit;
 mod state;

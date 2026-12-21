@@ -260,7 +260,7 @@ impl Registry {
             Arc::new(sms::Twilio),
             Arc::new(http_api::HttpApi),
             #[cfg(feature = "telegram-user")]
-            Arc::new(telegram_user::TelegramUser::default()),
+            Arc::new(telegram_user::TelegramUser),
         ];
         let providers = list.into_iter().map(|p| (p.schema().id, p)).collect();
         Self { providers }

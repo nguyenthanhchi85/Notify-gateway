@@ -117,8 +117,18 @@ impl Metrics {
             let _ = writeln!(out, "notify_send_duration_seconds_sum{{{labels}}} {}", h.sum);
             let _ = writeln!(out, "notify_send_duration_seconds_count{{{labels}}} {}", h.count);
         }
-        for (name, help, v) in gauges {
-            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {v}");
+        // gauges: (name, labels, value); labels may be empty
+        let mut last = "";
+        for (name, labels, v) in gauges {
+            if *name != last {
+                let _ = writeln!(out, "# TYPE {name} gauge");
+                last = name;
+            }
+            if labels.is_empty() {
+                let _ = writeln!(out, "{name} {v}");
+            } else {
+                let _ = writeln!(out, "{name}{{{labels}}} {v}");
+            }
         }
         out
     }
@@ -134,11 +144,12 @@ mod tests {
         m.ingested("admin:alice", "sms", 2);
         m.ingested("kafka:notify.requests", "sms", 1);
         m.send("sms", "http_api", "success", 0.3);
-        let out = m.render(&[("notify_queue_due", "due", 3.0)]);
+        let out = m.render(&[("notify_queue_due", "", 3.0), ("notify_x", "a=\"b\"", 1.0)]);
         assert!(out.contains("notify_ingested_total{source=\"admin\",channel=\"sms\"} 2"));
         assert!(out.contains("source=\"kafka:notify.requests\""));
         assert!(out.contains("notify_send_duration_seconds_bucket{channel=\"sms\",le=\"0.5\"} 1"));
         assert!(out.contains("notify_send_duration_seconds_bucket{channel=\"sms\",le=\"0.25\"} 0"));
         assert!(out.contains("notify_queue_due 3"));
+        assert!(out.contains("notify_x{a=\"b\"} 1"));
     }
 }

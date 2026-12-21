@@ -177,13 +177,11 @@ async fn save_session(deps: &ProviderDeps, account_id: i64, conn: &Conn, user_in
 async fn open(deps: &ProviderDeps, acc: &AccountCtx, fresh: bool) -> Result<Arc<Conn>, SendError> {
     let (api_id, _hash, proxy) = settings(acc)?;
     let sig = format!("{api_id}|{}", proxy.clone().unwrap_or_default());
-    if !fresh {
-        if let Some(c) = CLIENTS.lock().await.get(&acc.id) {
-            if c.sig == sig && !c.runner.is_finished() {
+    if !fresh
+        && let Some(c) = CLIENTS.lock().await.get(&acc.id)
+            && c.sig == sig && !c.runner.is_finished() {
                 return Ok(c.clone());
             }
-        }
-    }
     let snapshot = if fresh {
         None
     } else {
@@ -255,21 +253,19 @@ async fn resolve(client: &Client, session: &DbSession, recipient: &str) -> Resul
             .map_err(map_err)?;
         let tl::enums::contacts::ImportedContacts::Contacts(c) = res;
         for u in c.users {
-            if let tl::enums::User::User(u) = u {
-                if let Some(hash) = u.access_hash {
+            if let tl::enums::User::User(u) = u
+                && let Some(hash) = u.access_hash {
                     return Ok(PeerRef::from(tl::types::InputPeerUser { user_id: u.id, access_hash: hash }));
                 }
-            }
         }
         return Err(SendError::permanent(format!("{phone} is not a Telegram user (or hides their number)")));
     }
     if let Ok(id) = r.parse::<i64>() {
         let peer_id = if id < 0 { PeerId::chat(-id) } else { PeerId::user(id) };
-        if let Some(pid) = peer_id {
-            if let Ok(Some(p)) = session.peer_ref(pid).await {
+        if let Some(pid) = peer_id
+            && let Ok(Some(p)) = session.peer_ref(pid).await {
                 return Ok(p);
             }
-        }
         return Err(SendError::permanent(format!("unknown Telegram id {id}: use @username or a phone number")));
     }
     Err(SendError::permanent(format!("invalid recipient '{r}': use @username, phone number or id")))
@@ -449,11 +445,10 @@ pub async fn status(deps: &ProviderDeps, acc: &AccountCtx) -> Result<LoginStatus
 
 pub async fn logout(deps: &ProviderDeps, acc: &AccountCtx) -> Result<LoginStatus, String> {
     LOGINS.lock().await.remove(&acc.id);
-    if let Ok(conn) = open(deps, acc, false).await {
-        if conn.client.is_authorized().await.unwrap_or(false) {
+    if let Ok(conn) = open(deps, acc, false).await
+        && conn.client.is_authorized().await.unwrap_or(false) {
             let _ = conn.client.sign_out().await;
         }
-    }
     CLIENTS.lock().await.remove(&acc.id);
     sqlx::query("DELETE FROM telegram_sessions WHERE account_id = $1")
         .bind(acc.id)

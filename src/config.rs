@@ -143,6 +143,8 @@ pub struct Config {
     pub public_base_url: Option<String>,
     /// Bearer token protecting /metrics (None = open)
     pub metrics_token: Option<String>,
+    /// Max HTTP request body (attachments are base64 inside JSON)
+    pub max_body_bytes: usize,
     pub ldap: Option<LdapConfig>,
     pub oidc: Option<OidcConfig>,
 }
@@ -268,6 +270,7 @@ impl Config {
             results_rabbitmq_queue: var("RESULTS_RABBITMQ_QUEUE"),
             public_base_url: var("PUBLIC_BASE_URL").map(|u| u.trim_end_matches('/').to_string()),
             metrics_token: var("METRICS_TOKEN"),
+            max_body_bytes: parse_or("MAX_BODY_BYTES", 16 * 1024 * 1024)?,
             ldap: var("LDAP_URL").map(|url| LdapConfig {
                 url,
                 starttls: bool_or("LDAP_STARTTLS", false),

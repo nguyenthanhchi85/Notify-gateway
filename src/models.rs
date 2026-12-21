@@ -205,7 +205,7 @@ pub struct ClientApp {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub callback_url: Option<String>,
-    #[serde(skip)]
+    #[serde(rename = "has_callback_secret", serialize_with = "ser_is_some")]
     pub callback_secret_enc: Option<String>,
     pub callback_events: Vec<String>,
     pub allow_attachments: bool,
@@ -332,4 +332,8 @@ mod tests {
         assert!(m.send_at.is_some());
         assert_eq!("EMAIL".parse::<Channel>().unwrap(), Channel::Email);
     }
+}
+
+fn ser_is_some<S: serde::Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_bool(v.is_some())
 }

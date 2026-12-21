@@ -192,11 +192,10 @@ async fn prepare(state: &AppState, n: &mut Notification) -> Result<Result<(Chann
         return Ok(Err(Outcome::Suppressed(reason)));
     }
     let quiet: QuietHours = state.settings.get(&state.db, crate::settings::QUIET_HOURS).await;
-    if quiet.applies(&n.channel, &n.category) {
-        if let Some(until) = quiet.window_end(Utc::now()) {
+    if quiet.applies(&n.channel, &n.category)
+        && let Some(until) = quiet.window_end(Utc::now()) {
             return Ok(Err(Outcome::Deferred(until)));
         }
-    }
 
     let mut provider_template_id = None;
     if let Some(code) = &n.template_code {

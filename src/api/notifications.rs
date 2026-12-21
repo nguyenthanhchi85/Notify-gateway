@@ -26,7 +26,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 #[derive(Deserialize)]
-struct Filter {
+pub(crate) struct Filter {
     status: Option<String>,
     channel: Option<String>,
     client: Option<String>,
@@ -61,9 +61,12 @@ struct ListRow {
     next_attempt_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
     sent_at: Option<DateTime<Utc>>,
+    delivery_status: Option<String>,
+    parent_id: Option<Uuid>,
+    category: String,
 }
 
-fn push_filters(qb: &mut QueryBuilder<'_, Postgres>, f: &Filter) {
+pub(crate) fn push_filters(qb: &mut QueryBuilder<'_, Postgres>, f: &Filter) {
     let some = |s: &Option<String>| s.as_ref().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     qb.push(" WHERE TRUE");
     if let Some(v) = some(&f.status) {
@@ -101,7 +104,8 @@ async fn list(State(state): State<AppState>, _auth: AdminAuth, Query(f): Query<F
     let (limit, offset) = Page { page: f.page, page_size: f.page_size }.limit_offset();
     let mut qb = QueryBuilder::new(
         "SELECT id, request_id, client_code, source, channel, account_code, template_code, recipient, subject, status,
-                attempts, max_attempts, priority, last_error, send_at, next_attempt_at, created_at, sent_at FROM notifications",
+                attempts, max_attempts, priority, last_error, send_at, next_attempt_at, created_at, sent_at,
+                delivery_status, parent_id, category FROM notifications",
     );
     push_filters(&mut qb, &f);
     qb.push(" ORDER BY created_at DESC LIMIT ").push_bind(limit).push(" OFFSET ").push_bind(offset);
@@ -121,7 +125,25 @@ async fn detail(State(state): State<AppState>, _auth: AdminAuth, Path(id): Path<
             .bind(id)
             .fetch_all(&state.db)
             .await?;
-    Ok(Json(json!({ "notification": n, "attempts": attempts })))
+    let related: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, channel, recipient, status FROM notifications
+         WHERE (parent_id = $1 OR id = $2) AND id <> $1 ORDER BY created_at",
+    )
+    .bind(id)
+    .bind(n.parent_id)
+    .fetch_all(&state.db)
+    .await?;
+    let related: Vec<Value> = related
+        .into_iter()
+        .map(|(rid, ch, r, st)| json!({"id": rid, "channel": ch, "recipient": r, "status": st, "relation": if Some(rid) == n.parent_id { "parent" } else { "fallback" }}))
+        .collect();
+    let reports: Vec<(String, chrono::DateTime<chrono::Utc>, Value)> =
+        sqlx::query_as("SELECT event, created_at, payload FROM delivery_events WHERE notification_id = $1 ORDER BY id")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
+    let reports: Vec<Value> = reports.into_iter().map(|(e, t, p)| json!({"event": e, "at": t, "payload": p})).collect();
+    Ok(Json(json!({ "notification": n, "attempts": attempts, "related": related, "delivery_reports": reports })))
 }
 
 async fn retry(State(state): State<AppState>, auth: AdminAuth, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
@@ -143,15 +165,20 @@ async fn retry(State(state): State<AppState>, auth: AdminAuth, Path(id): Path<Uu
 
 async fn cancel(State(state): State<AppState>, auth: AdminAuth, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     auth.require("operator")?;
-    let r = sqlx::query(
-        "UPDATE notifications SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('pending', 'retrying')",
+    let mut tx = state.db.begin().await?;
+    let n: Option<Notification> = sqlx::query_as(
+        "UPDATE notifications SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('pending', 'retrying') RETURNING *",
     )
     .bind(id)
-    .execute(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    if r.rows_affected() == 0 {
+    let Some(n) = n else {
         return Err(ApiError::bad_request("only pending / retrying notifications can be cancelled"));
-    }
+    };
+    let mut info = crate::events::EventInfo::from(&n);
+    info.error = Some(format!("cancelled by {}", auth.username));
+    crate::events::emit(&mut tx, &state, &info, "cancelled").await?;
+    tx.commit().await?;
     audit(&state, &auth.username, "cancel", "notification", Some(id.to_string()), json!({}), auth.ip).await;
     Ok(Json(json!({"ok": true})))
 }

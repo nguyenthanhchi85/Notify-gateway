@@ -48,6 +48,16 @@ impl QuietHours {
             && self.categories.iter().any(|c| c == category)
     }
 
+    pub fn validate(&self) -> Result<(), String> {
+        for t in [&self.start, &self.end] {
+            NaiveTime::parse_from_str(t, "%H:%M").map_err(|_| format!("invalid time '{t}' (HH:MM)"))?;
+        }
+        if !(-720..=840).contains(&self.utc_offset_minutes) {
+            return Err("utc_offset_minutes out of range".into());
+        }
+        Ok(())
+    }
+
     /// If `now` is inside the quiet window, returns when the window ends.
     pub fn window_end(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let tz = FixedOffset::east_opt(self.utc_offset_minutes * 60)?;
@@ -123,11 +133,10 @@ pub struct Settings {
 
 impl Settings {
     pub async fn get_raw(&self, db: &PgPool, key: &str) -> Value {
-        if let Some((at, v)) = self.cache.lock().unwrap().get(key) {
-            if at.elapsed().as_secs() < 10 {
+        if let Some((at, v)) = self.cache.lock().unwrap().get(key)
+            && at.elapsed().as_secs() < 10 {
                 return v.clone();
             }
-        }
         let v: Value = sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(key)
             .fetch_optional(db)

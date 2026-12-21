@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -60,10 +60,14 @@ pub struct StatusView {
     provider_message_id: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
     sent_at: Option<chrono::DateTime<chrono::Utc>>,
+    delivery_status: Option<String>,
+    delivered_at: Option<chrono::DateTime<chrono::Utc>>,
+    seen_at: Option<chrono::DateTime<chrono::Utc>>,
+    parent_id: Option<Uuid>,
 }
 
-const STATUS_COLS: &str =
-    "id, request_id, channel, recipient, status, attempts, last_error, provider_message_id, created_at, sent_at";
+const STATUS_COLS: &str = "id, request_id, channel, recipient, status, attempts, last_error, provider_message_id, created_at, sent_at, \
+     delivery_status, delivered_at, seen_at, parent_id";
 
 /// GET /api/v1/notifications/{id}
 pub async fn get_one(State(state): State<AppState>, auth: ClientAuth, Path(id): Path<Uuid>) -> ApiResult<Json<StatusView>> {
@@ -93,4 +97,32 @@ pub async fn get_request(
         return Err(ApiError::not_found());
     }
     Ok(Json(serde_json::json!({ "request_id": request_id, "items": v })) as Json<Value>)
+}
+
+#[derive(Deserialize)]
+pub struct SuppressionReq {
+    /// null / omitted = all channels
+    #[serde(default)]
+    channel: Option<String>,
+    recipients: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// POST /api/v1/suppressions - an application reports opt-outs (e.g. the user unsubscribed).
+pub async fn add_suppression(
+    State(state): State<AppState>,
+    auth: ClientAuth,
+    Json(req): Json<SuppressionReq>,
+) -> ApiResult<Json<Value>> {
+    if let Some(c) = &req.channel {
+        c.parse::<crate::models::Channel>().map_err(ApiError::bad_request)?;
+    }
+    if req.recipients.is_empty() || req.recipients.len() > 1000 {
+        return Err(ApiError::bad_request("1-1000 recipients"));
+    }
+    let reason = req.reason.unwrap_or_else(|| "opt-out".into());
+    let n = super::admin::insert_suppressions(&state, req.channel.as_deref(), &req.recipients, &reason, &format!("client:{}", auth.client.code), None, None)
+        .await?;
+    Ok(Json(serde_json::json!({ "added": n })))
 }

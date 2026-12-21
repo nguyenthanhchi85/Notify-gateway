@@ -159,11 +159,10 @@ async fn resolve_step(
             .await?
             .ok_or_else(|| IngestError::Invalid(format!("no default {channel} account configured")))?,
     };
-    if let Some(c) = client {
-        if !allowed(&c.allowed_accounts, &account_code) {
+    if let Some(c) = client
+        && !allowed(&c.allowed_accounts, &account_code) {
             return Err(IngestError::Forbidden(format!("client '{}' may not use account '{account_code}'", c.code)));
         }
-    }
 
     let category = match template {
         Some(t) => {
@@ -222,11 +221,10 @@ async fn store_attachments(
     if items.is_empty() {
         return Ok(vec![]);
     }
-    if let Some(c) = client {
-        if !c.allow_attachments {
+    if let Some(c) = client
+        && !c.allow_attachments {
             return Err(IngestError::Forbidden(format!("client '{}' may not send attachments", c.code)));
         }
-    }
     if !matches!(channel, Channel::Email | Channel::Telegram | Channel::Sms) {
         // SMS only through the generic HTTP API provider (checked again when sending)
         return Err(IngestError::Invalid(format!("attachments are not supported on channel {channel}")));
@@ -340,11 +338,10 @@ pub async fn ingest(state: &AppState, mut msg: IncomingMessage, ctx: &IngestCont
     }
     let fallback_json = serde_json::to_value(&fallback).unwrap_or(json!([]));
 
-    if let Some(c) = client {
-        if !state.client_limiter.try_acquire(&c.code, c.rate_limit_per_min, msg.recipients.len() as u32) {
+    if let Some(c) = client
+        && !state.client_limiter.try_acquire(&c.code, c.rate_limit_per_min, msg.recipients.len() as u32) {
             return Err(IngestError::RateLimited);
         }
-    }
 
     let attachments = store_attachments(state, client, channel, &msg.attachments).await?;
     let attachments_json = serde_json::to_value(&attachments).unwrap_or(json!([]));
